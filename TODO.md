@@ -21,6 +21,28 @@ mesh cells and leave the Slab2 geometry unchanged.
 - [ ] Use the same Slab2 geometry to build a split-node fault and choose a slip law.
 - [ ] Validate the velocity jump and traction balance on a simple fault, then repeat on the curved Sumatra interface.
 
+## Gmsh benchmarks for the open Sumatra surface
+
+Use the same regional boundaries and trench refinement for each run. Start
+at 0.25° and repeat promising cases at 0.05°. Keep the slab at zero thickness.
+
+- [ ] Record the current `amr-dev` Gmsh version and benchmark UW3 cavity filling with Delaunay (1).
+- [ ] Create a separate Pixi environment for Gmsh 5. Verify parallel Delaunay (11) supports embedded surfaces and size fields. Log the algorithm actually used to catch fallbacks.
+- [ ] Make the UW3 cavity mesher configurable. Compare Delaunay (1), HXT (10) and parallel Delaunay (11) at 1 and 8 threads where supported.
+- [ ] Test one-pass embedding with `gmsh.model.mesh.embed()` and the same size field. Check facet recovery near the trench and open rim, and retry after a failed recovery.
+- [ ] Optionally simplify smooth, deep slab regions. Set a geometric error tolerance first, preserve the outline and high-curvature regions, then repeat direct embedding.
+
+For each run, record total and per-stage time (including quality repair and I/O),
+peak memory, tetrahedron count, minimum scaled Jacobian and count below 0.01.
+Check for inverted cells, volume conservation, boundary labels, two cells per
+slab face and maximum deviation from the original Slab2 surface.
+
+Review Gmsh GitLab issues [#3263](https://gitlab.onelab.info/gmsh/gmsh/-/issues/3263),
+[#3422](https://gitlab.onelab.info/gmsh/gmsh/-/issues/3422),
+[#3432](https://gitlab.onelab.info/gmsh/gmsh/-/issues/3432),
+[#3483](https://gitlab.onelab.info/gmsh/gmsh/-/issues/3483),
+[#3522](https://gitlab.onelab.info/gmsh/gmsh/-/issues/3522).
+
 ## Meeting preparation
 
 - [x] Review upstream UW3 meshing features and identify what the Sumatra Slab2 workflow still needs.
