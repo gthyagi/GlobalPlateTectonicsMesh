@@ -30,11 +30,11 @@ def test_slab_embedding(tmp_path):
         np.savetxt(source, grid.reshape(-1, 3), delimiter=",")
 
     NotebookClient(notebook, timeout=180).execute(cwd=str(tmp_path))
-    output = tmp_path / "output/slab2"
+    output = tmp_path / "output"
     assert (output / "section.png").read_bytes().startswith(b"\x89PNG")
-    views = output / "views"
-    assert len(list(views.glob("*.html"))) == 8
-    for page in views.glob("*.html"):
+    assert all(item.is_file() for item in output.iterdir())
+    assert len(list(output.glob("*.html"))) == 8
+    for page in output.glob("*.html"):
         assert "<html" in page.read_text().lower()
         assert page.with_suffix(".png").read_bytes().startswith(b"\x89PNG")
 

@@ -38,7 +38,7 @@ these objects directly in memory.
 Each stage includes a PyVista view. Drag to rotate, shift-drag to pan and
 scroll to zoom. The script uses the Trame HTML exporter in `amr-dev`.
 If your viewer blocks interactive frames, set `backend = "static"` in the
-first code cell and rerun. Open any HTML file in `output/slab2/views/`
+settings cell and rerun. Open any HTML file in `output/`
 in a browser for independent interaction.
 
 | View | What to inspect |
@@ -67,11 +67,11 @@ gaps and proximity to the domain boundary.
 
 ## Outputs and validation
 
-Rerunning replaces files in `output/slab2/`.
+Rerunning replaces files in `output/`.
 
 | File | Contents |
 | --- | --- |
-| `views/` | Eight interactive HTML scenes with matching PNG previews |
+| `01_*` through `08_*` | Eight interactive HTML scenes with matching PNG previews |
 | `background.vtu` | Background mesh for external viewers |
 | `background.msh` | Spherical mesh before embedding |
 | `embedded.h5` | PETSc mesh with the Slab label |

@@ -19,15 +19,14 @@ root = Path.cwd()
 if root.name == "meshing_scripts":
     root = root.parent
 data = root / "data/PlateTectonicsTools/Slab2_AComprehe/Slab2Distribute_Mar2018/Slab2_TXT"
-output = root / "output/slab2"
-views = output / "views"
-views.mkdir(parents=True, exist_ok=True)
+output = root / "output"
+output.mkdir(exist_ok=True)
 backend = "html"  # Use "static" for inline PNGs.
 R = 6371.0  # Earth radius in km
 
 # %% Local axes and shared PyVista settings
 # East, north and up at the patch centre orient the camera and section planes.
-# Each view is saved as HTML and PNG under output/slab2/views/.
+# Each view is saved as HTML and PNG under output/.
 centre = np.radians(100.5)
 east = np.array([-np.sin(centre), np.cos(centre), 0])
 up = np.array(uw.coordinates.geographic_to_cartesian(100.5, -1.5, 0, a=R, b=R)) / R
@@ -38,7 +37,7 @@ mesh_style = dict(color="#cfdeeb", show_edges=True, edge_color="#57728a", lighti
 @contextmanager
 def view(name):
     """Save each view and display it in the interactive window."""
-    path = views / name
+    path = output / name
     plot = pv.Plotter(off_screen=True, window_size=(1000, 670))
     try:
         plot.set_background("#f5f8fb")
