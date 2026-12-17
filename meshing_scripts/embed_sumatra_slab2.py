@@ -1,5 +1,5 @@
 # %% [markdown]
-# # Test native UW3 embedding of the full Sumatra Slab2 surface
+# # Embed the full Sumatra Slab2 surface
 #
 # Use the full 0.05° depth grid to build a regional spherical shell with shared
 # tetrahedron faces. The slab has no assigned thickness or slip law.
@@ -60,6 +60,8 @@ def fit_view(plot, margin=0.06, footer=0.0):
 
 def show_view(plot, title, margin=0.06, footer=0.0):
     """Fit the output to the notebook pane or a resizable desktop window."""
+    if plot.off_screen and not plot.notebook:
+        return
     if plot.notebook:
         from IPython.display import display
 
@@ -231,11 +233,22 @@ with view("05_cutaway") as plot:
 
 # %%
 # Remove vertices within 0.3 local cell diameters of the sheet.
-mesh = None  # Discard a previous notebook result if this attempt fails.
-mesh = refined.add_conforming_sheet(points, triangles, name="Slab", clearance=0.3, verbose=True)
+embedded = refined.add_conforming_sheet(points, triangles, name="Slab", clearance=0.3, verbose=True)
 
 # %% [markdown]
-# ## 6. Check the embedded interface
+# ## 6. Improve the tetrahedra
+#
+# Smooth interior vertices and retriangulate local cavities while keeping
+# Slab2 and the exterior fixed. Save the input checkpoint for comparison.
+
+# %%
+embedded.write(str(output / "embedded.h5"), petsc_format=True)
+embedded.vtk(str(output / "embedded.vtu"))
+print("Improving tetrahedra below 0.01")
+mesh = embedded.improve_mesh_quality(min_scaled_jacobian=0.01, verbose=True)
+
+# %% [markdown]
+# ## 7. Check the embedded interface
 #
 # Every labelled triangle must have a tetrahedron on each side. Compare the
 # extracted UW3 vertices with the original data to detect any displacement.
@@ -251,12 +264,15 @@ labelled = vis.labelled_facets_to_pv_mesh(mesh, "Slab")
 assert labelled.n_points == len(points) and labelled.n_faces == len(triangles)
 error, ids = cKDTree(labelled.points).query(points)
 assert error.max() < 1e-12 and len(np.unique(ids)) == len(points)
-mesh.vtk(str(output / "embedded.vtu"))
-volume = pv.read(output / "embedded.vtu")
+assert set(map(tuple, np.sort(ids[triangles], axis=1))) == set(
+    map(tuple, np.sort(labelled.regular_faces, axis=1))
+)
+mesh.vtk(str(output / "quality.vtu"))
+volume = pv.read(output / "quality.vtu")
 print(f"{volume.n_cells:,} tetrahedra, {len(faces):,} internal Slab faces")
 quality = volume.cell_quality("scaled_jacobian")["scaled_jacobian"]
 assert quality.min() > 0
-print(f"Minimum scaled Jacobian {quality.min():.3g}. Check element quality before solving.")
+print(f"Minimum scaled Jacobian {quality.min():.8g}, {np.count_nonzero(quality < 0.01)} below 0.01")
 
 rim = labelled.extract_feature_edges(
     feature_edges=False, manifold_edges=False, non_manifold_edges=False
@@ -267,18 +283,18 @@ with view("06_labelled_faces") as plot:
     plot.add_mesh(rim, color="#142c45", line_width=3)
 
 # %% [markdown]
-# ## 7. Save the mesh and inspect the full slab
+# ## 8. Save the mesh and inspect the full slab
 #
-# The PETSc file retains the Slab label. The VTK file contains the input sheet.
+# The PETSc file retains the Slab label. The VTK file contains the improved volume mesh.
 
 # %%
-mesh.write(str(output / "embedded.h5"), petsc_format=True)
+mesh.write(str(output / "quality.h5"), petsc_format=True)
 with view("07_saved_mesh", section=True) as plot:
     add_depth(plot, labelled, lighting=False)
     plot.add_mesh(labelled.slice(normal=north, origin=up), color="red", line_width=5)
 
 # %% [markdown]
-# ## 8. Inspect an east–west section near Sumatra
+# ## 9. Inspect an east–west section near Sumatra
 #
 # Zoom the section to 800 km on either side of the centre. Compare the
 # labelled mesh trace in red with the original slab in the depth plot.

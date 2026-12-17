@@ -63,7 +63,7 @@ far_size = 10.0
         assert "<html" in page.read_text().lower()
         assert page.with_suffix(".png").read_bytes().startswith(b"\x89PNG")
 
-    volume = pv.read(output / "embedded.vtu")
+    volume = pv.read(output / "quality.vtu")
     slab = pv.read(output / "slab.vtk")
     grid = np.loadtxt(source, delimiter=",")
     lon, lat, z = grid[np.isfinite(grid).all(axis=1)].T
@@ -78,7 +78,7 @@ far_size = 10.0
     x, y, z = volume.points.T
     longitude = np.degrees(np.arctan2(y, x))
     np.testing.assert_allclose([longitude.min(), longitude.max()], [99.5, 101.5])
-    with h5py.File(output / "embedded.h5") as saved:
+    with h5py.File(output / "quality.h5") as saved:
         # Native UW3 boundary labels also include edges and vertices.
         cones = saved["topology/cones"][:].ravel()
         exterior = 0
@@ -150,3 +150,4 @@ def test_full_regional_refinement(tmp_path):
     assert np.all(containing >= 0)
     assert not np.isin(containing, skin.cell_data["vtkOriginalCellIds"]).any()
     assert not (output / "embedded.h5").exists()
+    assert not (output / "quality.h5").exists()
