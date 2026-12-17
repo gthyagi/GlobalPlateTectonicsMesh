@@ -12,14 +12,16 @@ and the [Sumatra depth grid](data/README.md). Adjust the Pixi path for your chec
 ```sh
 pixi shell --as-is -e amr-dev --manifest-path ../uw3_git_gthyagi_latest/underworld3/pixi.toml
 python meshing_scripts/embed_sumatra_slab2.py
-python meshing_scripts/repair_sumatra_mesh.py
 python meshing_scripts/improve_sumatra_mesh.py
 python meshing_scripts/retriangulate_sumatra.py
 ```
 
-Run the scripts in order. The two smoothing steps expect the cell counts
-from this Sumatra run. In VS Code, use **Run Cell** with the UW3 kernel
-for inline plots. In a terminal, press **Q** to advance through plots.
+Run the scripts in order to embed the slab, smooth interior vertices and
+retriangulate the remaining poor-quality cells. Smoothing assumes the
+cell counts from this Sumatra run.
+
+In VS Code, use **Run Cell** with the UW3 kernel for inline plots.
+In a terminal, press **Q** to advance through plots.
 
 ## Output
 
@@ -27,6 +29,6 @@ Open `output/sumatra_slab2_mesh/quality.h5` in UW3 or `quality.vtu` in
 PyVista or ParaView. Coordinates are in Earth radii (6,371 km).
 Generated files are local and ignored by Git.
 
-For optional cavity diagnostics, run `python meshing_scripts/diagnose_sumatra_cavity.py`
+For optional cavity diagnostics, run `python diagnostics/diagnose_sumatra_cavity.py`
 with Python 3.12. It reads `slab.vtk` and `refined.vtu` and writes plots
 and CSV traces to `output/sumatra_cavity/native/`.

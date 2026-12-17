@@ -9,7 +9,7 @@ from underworld3.utilities import place_surface as ps
 from petsc4py import PETSc
 
 root = Path.cwd()
-if root.name == "meshing_scripts":
+if root.name == "diagnostics":
     root = root.parent
 source = root / "output/sumatra_slab2_mesh"
 out = root / "output/sumatra_cavity/native"
