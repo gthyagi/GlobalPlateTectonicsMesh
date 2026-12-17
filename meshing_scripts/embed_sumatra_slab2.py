@@ -38,16 +38,18 @@ mesh_style = dict(color="#cfdeeb", show_edges=True, edge_color="#57728a", lighti
 def view(name):
     """Save each view and display it in the interactive window."""
     path = output / name
-    plot = pv.Plotter(off_screen=True, window_size=(1000, 670))
+    plot = pv.Plotter(window_size=(1000, 670))
     try:
         plot.set_background("#f5f8fb")
         yield plot
         plot.view_vector(0.65 * east - north + 0.55 * up, viewup=up)
         plot.camera.zoom(1.18)
+        # Save the initial camera view before the user rotates or closes the window.
+        if not plot.off_screen:
+            plot.show(title=name, interactive=False, auto_close=False)
         plot.screenshot(path.with_suffix(".png"))
         plot.trame.export_html(path.with_suffix(".html"))
-        if plot.notebook:
-            plot.show(jupyter_backend=backend)
+        plot.show(title=name, jupyter_backend=backend if plot.notebook else None)
     finally:
         plot.close()
 
@@ -205,7 +207,7 @@ with view("08_section") as plot:
 
 # %% Compare the mesh with the original slab in kilometres.
 original = surface.slice(normal=north, origin=up)
-plot = pv.Plotter(off_screen=True, window_size=(1100, 800))
+plot = pv.Plotter(window_size=(1100, 800))
 for lines, colour, width in [(cross_section.extract_all_edges(), "#8b9eb0", 1),
                              (original, "#b73319", 4)]:
     distance = R * (lines.points @ east)
@@ -218,4 +220,7 @@ plot.view_vector((0, 0, -1), viewup=(0, -1, 0))
 plot.enable_parallel_projection()
 plot.show_bounds(xtitle="East (km)", ytitle="Depth (km)", show_zaxis=False,
                  n_xlabels=5, n_ylabels=6, fmt="%.0f")
-plot.show(screenshot=output / "section.png", jupyter_backend="static" if plot.notebook else None)
+if not plot.off_screen:
+    plot.show(title="Sumatra section", interactive=False, auto_close=False)
+plot.screenshot(output / "section.png")
+plot.show(title="Sumatra section", jupyter_backend="static" if plot.notebook else None)
