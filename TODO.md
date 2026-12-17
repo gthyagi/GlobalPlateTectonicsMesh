@@ -15,6 +15,9 @@ mesh cells and leave the Slab2 geometry unchanged.
 ## Finite-width alternative
 
 - [x] Test a 5 km unsplit ribbon on a complete Sumatra patch and visualise the weak-zone footprint and mesh in PyVista.
+- [x] Embed the full 0.25° Sumatra slab in the regional mesh and verify the 5 km thickness at all 4,601 nodes.
+- [ ] Locate and improve the 769 tetrahedra with scaled Jacobians below 0.01 (473 inside the ribbon and 296 outside). Recheck slab geometry, thickness, boundary labels and volume after repair.
+- [ ] Once mesh quality is verified, assign rheology to `WeakZone` cells and compare the regional Stokes solution with an isotropic baseline.
 
 ## If explicit plate-interface slip becomes a priority
 
