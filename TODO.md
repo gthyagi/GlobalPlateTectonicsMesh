@@ -1,5 +1,5 @@
 # Meeting preparation
 
-- [x] Prepare the Sumatra Slab2 meshing presentation. Cover upstream UW3 capabilities, the regional and global tests, the resolution trade-offs and proposed upstream changes.
+- [x] Review upstream UW3 meshing features and identify what the Sumatra Slab2 workflow still needs.
 
-The local PowerPoint is in `output/ppt/UW3_Sumatra_Slab2_Meshing.pptx`. Git ignores generated outputs.
+The local presentation is in `output/ppt/UW3_Upstream_Meshing_Features_for_Slab2.pptx`. Git ignores generated outputs.
