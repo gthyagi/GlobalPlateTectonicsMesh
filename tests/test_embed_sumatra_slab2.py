@@ -7,6 +7,7 @@ import h5py
 import jupytext
 from nbclient import NotebookClient
 import numpy as np
+import pytest
 import pyvista as pv
 from scipy.spatial import cKDTree
 
@@ -16,19 +17,30 @@ DEPTH = Path("data/PlateTectonicsTools/Slab2_AComprehe/Slab2Distribute_Mar2018/"
              "Slab2_TXT/sum_slab2_dep_02.23.18.xyz")
 
 
-def test_slab_embedding(tmp_path, monkeypatch):
+def test_patch_embedding(tmp_path, monkeypatch):
     monkeypatch.delenv("PYVISTA_OFF_SCREEN", raising=False)
     notebook = jupytext.read(SCRIPT, fmt="py:percent")
     source = tmp_path / DEPTH
     source.parent.mkdir(parents=True)
     if (ROOT / DEPTH).exists():
-        source.symlink_to(ROOT / DEPTH)
+        grid = np.loadtxt(ROOT / DEPTH, delimiter=",")
+        x, y, _ = grid.T
+        patch = grid[(100 <= x) & (x <= 101) & (-2 <= y) & (y <= -1)]
+        np.savetxt(source, patch, delimiter=",")
     else:
         # A gently curved 21 by 21 patch for checkouts without the USGS data.
         x, y = np.meshgrid(np.arange(21) / 20, np.arange(21) / 20)
-        grid = np.stack((100 + x, -2 + y, -55 - 35*x - 10*y**2), axis=-1)
+        grid = np.stack((100 + x, -2 + y, -35 - 35*x - 10*y**2), axis=-1)
         np.savetxt(source, grid.reshape(-1, 3), delimiter=",")
 
+    # Exercise the whole notebook on a smaller regional domain.
+    settings = next(cell for cell in notebook.cells if "shell_depth =" in cell.source)
+    settings.source += """
+shell_depth = 175
+southwest, northeast = [99.5, -2.5], [101.5, -0.5]
+nx, ny, nz = 16, 16, 13
+levels = 1
+"""
     NotebookClient(notebook, timeout=480).execute(cwd=str(tmp_path))
     # Each plotting cell should return an interactive view to the kernel.
     widgets = [
@@ -57,25 +69,25 @@ def test_slab_embedding(tmp_path, monkeypatch):
     grid = np.loadtxt(source, delimiter=",")
     lon, lat, z = grid[np.isfinite(grid).all(axis=1)].T
     assert slab.n_points == len(z)
-    if (ROOT / DEPTH).exists():
-        assert (slab.n_points, slab.n_cells) == (115512, 228367)
-    else:
-        assert slab.n_cells == 800
+    assert (slab.n_points, slab.n_cells) == (441, 800)
     lon, lat = np.radians(lon), np.radians(lat)
     expected = np.column_stack((np.cos(lat)*np.cos(lon), np.cos(lat)*np.sin(lon),
                                 np.sin(lat))) * (1 + z[:, None] / 6371)
     np.testing.assert_allclose(slab.points, expected, rtol=0, atol=1e-12)
     radii = np.linalg.norm(volume.points, axis=1)
-    np.testing.assert_allclose([radii.min(), radii.max()], [1 - 1000/6371, 1])
+    np.testing.assert_allclose([radii.min(), radii.max()], [1 - 175/6371, 1])
     x, y, z = volume.points.T
     longitude = np.degrees(np.arctan2(y, x))
-    np.testing.assert_allclose([longitude.min(), longitude.max()], [87, 138])
+    np.testing.assert_allclose([longitude.min(), longitude.max()], [99.5, 101.5])
     with h5py.File(output / "embedded.h5") as saved:
+        # Native UW3 boundary labels also include edges and vertices.
+        cones = saved["topology/cones"][:].ravel()
         exterior = 0
         for side in ("Upper", "Lower", "North", "South", "West", "East"):
             indices = next(iter(saved[f"labels/{side}"].values()))["indices"]
-            assert indices.size > 0
-            exterior += indices.size
+            count = np.count_nonzero(cones[indices[:].ravel()] == 3)
+            assert count > 0
+            exterior += count
         label = next(iter(saved["labels/Slab"].values()))
         assert label["indices"].size == slab.n_cells
 
@@ -84,7 +96,7 @@ def test_slab_embedding(tmp_path, monkeypatch):
     assert distance.max() < 1e-12
     assert len(np.unique(ids)) == slab.n_points
 
-    # Encode sorted vertex triples as integers to count millions of faces.
+    # Encode sorted vertex triples as integers to count shared faces.
     def keys(vertices):
         a, b, c = vertices.T
         return (a * volume.n_points + b) * volume.n_points + c
@@ -100,3 +112,27 @@ def test_slab_embedding(tmp_path, monkeypatch):
     assert np.unique(targets).size == slab.n_cells
     counts = np.searchsorted(faces, targets, "right") - np.searchsorted(faces, targets)
     assert np.all(counts == 2)
+
+
+@pytest.mark.skipif(not (ROOT / DEPTH).exists(), reason="Needs the local Slab2 grid")
+def test_full_regional_refinement(tmp_path):
+    """Check the entire input and local refinement before the expensive cut."""
+    source = tmp_path / DEPTH
+    source.parent.mkdir(parents=True)
+    source.symlink_to(ROOT / DEPTH)
+    notebook = jupytext.read(SCRIPT, fmt="py:percent")
+    cut = next(i for i, cell in enumerate(notebook.cells)
+               if ".add_conforming_sheet(" in cell.source)
+    notebook.cells = notebook.cells[:cut]
+    NotebookClient(notebook, timeout=480).execute(cwd=str(tmp_path))
+
+    output = tmp_path / "output/sumatra_slab2_mesh"
+    slab = pv.read(output / "slab.vtk")
+    assert (slab.n_points, slab.n_cells, slab.n_open_edges) == (115512, 228367, 2655)
+    grid = pv.read(output / "refined.vtu")
+    assert grid.cell_quality("scaled_jacobian")["scaled_jacobian"].min() > 0
+    depths = 6371 * (1 - np.linalg.norm(slab.points, axis=1))
+    distances, _ = cKDTree(slab.points[depths <= 40]).query(grid.cell_centers().points)
+    volumes = grid.compute_cell_sizes()["Volume"]
+    assert np.median(volumes[distances * 6371 < 50]) < np.median(volumes[distances * 6371 > 500])
+    assert not (output / "embedded.h5").exists()

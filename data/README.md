@@ -31,7 +31,7 @@ in kilometres, negative below the surface. The script keeps all 115,512
 finite samples at 0.05° spacing, spanning 91.55–133.10°E and 11.45°S–26.70°N.
 Depths range from 3.15 to 673.28 km.
 
-Only triangles within a single grid cell receive the `Slab` label. The
+Only triangles within one grid cell are passed to UW3. The
 finite grid defines the edge. The rounded clip polygon would exclude 55
 samples within 0.004° of its boundary.
 
