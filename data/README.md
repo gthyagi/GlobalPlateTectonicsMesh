@@ -27,9 +27,13 @@ data/PlateTectonicsTools/Slab2_AComprehe/Slab2Distribute_Mar2018/Slab2_TXT/sum_s
 ```
 
 The XYZ columns are longitude and latitude in degrees and signed depth
-in kilometres, negative below the surface. The script selects 100–101°E,
-2–1°S and reverses the depth sign. It requires all 441 samples at 0.05°
-spacing to avoid triangulating across gaps. The depth range is 29.35–115.63 km.
+in kilometres, negative below the surface. The script keeps all 115,512
+finite samples at 0.05° spacing, spanning 91.55–133.10°E and 11.45°S–26.70°N.
+Depths range from 3.15 to 673.28 km.
+
+Only triangles within a single grid cell receive the `Slab` label. The
+finite grid defines the edge. The rounded clip polygon would exclude 55
+samples within 0.004° of its boundary.
 
 ## Other inputs
 
@@ -38,8 +42,8 @@ See the distribution's README for model limits.
 
 | Dataset | When to use it |
 | --- | --- |
-| `Slab2_TXT/*_slab2_dep_*.xyz` | Surface geometry for 27 regional models. Select the region and date from its filename. The script has a Sumatra-specific window. |
-| `Slab2Clips/sum_slab2_clp_02.23.18.csv` | Use the matching polygon to constrain the full slab outline. Dropping NaN samples alone can leave triangles bridging bays or gaps. This particular file contains whitespace-separated longitude and latitude pairs despite the CSV extension. |
+| `Slab2_TXT/*_slab2_dep_*.xyz` | Surface geometry for 27 regional models. Select the region and date from its filename. |
+| `Slab2Clips/sum_slab2_clp_02.23.18.csv` | Compare the grid edge with the published outline. This particular file contains whitespace-separated longitude and latitude pairs despite the CSV extension. |
 | `Slab2_TXT/` files with `_str_` and `_dip_` | Compare strike and dip with orientations computed from the triangulated surface. |
 | `Slab2_TXT/` files with `_unc_` and `_thk_` | Depth uncertainty helps assess confidence in the geometry. Thickness is useful for future finite-thickness models. |
 | `Slab2_CONTOURS/sum_slab2_dep_02.23.18_contours.in` | Compare reconstructed depths with the supplied depth contours. |

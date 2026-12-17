@@ -1,6 +1,5 @@
 """Execute the Python cells in isolation and verify the exported tetrahedral mesh."""
 
-from collections import Counter
 from itertools import combinations
 from pathlib import Path
 
@@ -30,7 +29,7 @@ def test_slab_embedding(tmp_path, monkeypatch):
         grid = np.stack((100 + x, -2 + y, -55 - 35*x - 10*y**2), axis=-1)
         np.savetxt(source, grid.reshape(-1, 3), delimiter=",")
 
-    NotebookClient(notebook, timeout=180).execute(cwd=str(tmp_path))
+    NotebookClient(notebook, timeout=480).execute(cwd=str(tmp_path))
     # Each plotting cell should return an interactive view to the kernel.
     widgets = [
         out for cell in notebook.cells for out in cell.get("outputs", [])
@@ -55,19 +54,38 @@ def test_slab_embedding(tmp_path, monkeypatch):
 
     volume = pv.read(output / "embedded.vtu")
     slab = pv.read(output / "slab.vtk")
-    assert (slab.n_points, slab.n_cells) == (441, 800)
+    grid = np.loadtxt(source, delimiter=",")
+    lon, lat, z = grid[np.isfinite(grid).all(axis=1)].T
+    assert slab.n_points == len(z)
+    if (ROOT / DEPTH).exists():
+        assert (slab.n_points, slab.n_cells) == (115512, 228367)
+    else:
+        assert slab.n_cells == 800
+    lon, lat = np.radians(lon), np.radians(lat)
+    expected = np.column_stack((np.cos(lat)*np.cos(lon), np.cos(lat)*np.sin(lon),
+                                np.sin(lat))) * (1 + z[:, None] / 6371)
+    np.testing.assert_allclose(slab.points, expected, rtol=0, atol=1e-12)
+    radii = np.linalg.norm(volume.points, axis=1)
+    np.testing.assert_allclose([radii.min(), radii.max()], [1 - 1000/6371, 1])
     with h5py.File(output / "embedded.h5") as saved:
         label = next(iter(saved["labels/Slab"].values()))
         assert label["indices"].size == slab.n_cells
 
-    tetra = volume.cells_dict[pv.CellType.TETRA]
-    vertices = volume.points[tetra]
-    assert np.all(np.linalg.det(vertices[:, 1:] - vertices[:, :1]) > 0)
-
-    # File formats may renumber vertices. Compare the actual triangle connectivity.
+    assert volume.cell_quality("scaled_jacobian")["scaled_jacobian"].min() > 0
     distance, ids = cKDTree(volume.points).query(slab.points)
     assert distance.max() < 1e-12
     assert len(np.unique(ids)) == slab.n_points
-    faces = Counter(face for cell in np.sort(tetra) for face in combinations(cell, 3))
+
+    # Encode sorted vertex triples as integers to count millions of faces.
+    def keys(vertices):
+        a, b, c = vertices.T
+        return (a * volume.n_points + b) * volume.n_points + c
+
+    tetra = np.sort(volume.cells_dict[pv.CellType.TETRA].astype(np.int64), axis=1)
+    faces = np.concatenate([keys(tetra[:, cols]) for cols in combinations(range(4), 3)])
+    faces.sort()
     triangles = ids[slab.faces.reshape(-1, 4)[:, 1:]]
-    assert all(faces[tuple(sorted(t))] == 2 for t in triangles)
+    targets = keys(np.sort(triangles, axis=1))
+    assert np.unique(targets).size == slab.n_cells
+    counts = np.searchsorted(faces, targets, "right") - np.searchsorted(faces, targets)
+    assert np.all(counts == 2)

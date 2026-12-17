@@ -1,13 +1,17 @@
 # Global Plate Tectonics Mesh
 
-Build Underworld3 (UW3) meshes from geological datasets.
+[embed_sumatra_slab2.py](meshing_scripts/embed_sumatra_slab2.py) embeds the
+full Sumatra Slab2 surface in a global Underworld3 (UW3) shell extending
+1,000 km below the surface. The script uses a UW3 spherical shell as a
+template, builds tetrahedra around the slab, then imports them into UW3
+with the internal face label `Slab`.
 
-[embed_sumatra_slab2.py](meshing_scripts/embed_sumatra_slab2.py) embeds a
-curved patch of the Sumatra slab in a regional spherical mesh using USGS Slab2 data.
+**Geometry prototype.** The two radial layers produce elongated cells.
+Refine the volume and check mesh quality before running a flow model.
 
 ## Requirements
 
-- A UW3 build with `Mesh.add_conforming_sheet`, NumPy and PyVista with Trame.
+- UW3 with NumPy, SciPy, meshio and PyVista with Trame.
 - The [Sumatra depth grid](data/README.md), linked under `data/`.
 
 ## Run the Sumatra example
@@ -23,11 +27,7 @@ python meshing_scripts/embed_sumatra_slab2.py
 In VS Code, select the UW3 kernel and use **Run Cell** to interact with
 plots below each cell in the Jupyter Interactive Window. **Run Python File**
 opens separate windows instead. Press **Q** to advance through those plots.
-HTML views are saved in `output/sumatra_slab2_mesh/`.
 
-## Repository layout
-
-- [data/](data/README.md) — dataset descriptions and setup
-- [meshing_scripts/](meshing_scripts/) — Python scripts with notebook-style cells
-- [tests/](tests/) — mesh validation tests
-- `output/` — locally generated meshes and visualisations
+Find the labelled mesh (`embedded.h5`), tetrahedra (`embedded.vtu`),
+slab (`slab.vtk`) and interactive HTML views in `output/sumatra_slab2_mesh/`.
+Mesh coordinates are in Earth radii (6,371 km).

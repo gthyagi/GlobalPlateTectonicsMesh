@@ -1,15 +1,19 @@
 # %% [markdown]
-# # Embed a Sumatra Slab2 patch in UW3
+# # Embed the full Sumatra Slab2 surface in UW3
 #
-# Build a spherical mesh in which the slab surface is a set of shared
+# Use the full 0.05° depth grid to build a global shell with shared
 # tetrahedron faces. The slab has no assigned thickness or slip law.
 # Run in order with the UW3 `amr-dev` kernel. Plots appear below each cell.
 
 # %%
 from contextlib import contextmanager
+from enum import Enum
 from pathlib import Path
 
+import meshio
 import numpy as np
+from scipy.ndimage import distance_transform_edt
+from scipy.spatial import ConvexHull, cKDTree
 import pyvista as pv
 import underworld3 as uw
 import underworld3.visualisation as vis
@@ -24,7 +28,7 @@ output.mkdir(parents=True, exist_ok=True)
 R = 6371.0  # Earth radius in km
 
 # %% Local axes and shared PyVista settings
-# East, north and up at the patch centre orient the camera and section planes.
+# East, north and up at the section centre orient the camera and section planes.
 # Each view is saved as HTML and PNG in the same directory as the mesh.
 centre = np.radians(100.5)
 east = np.array([-np.sin(centre), np.cos(centre), 0])
@@ -79,14 +83,17 @@ def show_view(plot, title, margin=0.06, footer=0.0):
 
 
 @contextmanager
-def view(name):
+def view(name, *, section=False):
     """Display inline in Jupyter or in a native window from the terminal."""
     path = output / name
     plot = pv.Plotter(window_size=(1000, 670))
     try:
         plot.set_background("#f5f8fb")
         yield plot
-        plot.view_vector(0.65 * east - north + 0.55 * up, viewup=up)
+        if section:
+            plot.view_vector(0.35 * east - north + 0.25 * up, viewup=up)
+        else:
+            plot.view_vector(up + 0.16 * east - 0.12 * north, viewup=north)
         footer = 0.13 if plot.scalar_bars else 0.0
         fit_view(plot, footer=footer)
         # Save the initial camera view before the user rotates or closes the window.
@@ -106,147 +113,213 @@ def add_depth(plot, geometry, **style):
 
 
 # %% [markdown]
-# ## 1. Load Sumatra depths
+# ## 1. Read the complete Sumatra model
 #
-# Slab2 stores longitude and latitude in degrees and depth in kilometres,
-# negative below the surface. UW3 expects positive-down depth. The red marker
-# shows where the selected patch lies beneath the Earth's surface.
+# Slab2 records negative depths in km. Keep every finite sample and use
+# the original grid indices to distinguish neighbouring points from gaps.
 
 # %%
 lon, lat, z = np.loadtxt(data / "sum_slab2_dep_02.23.18.xyz", delimiter=",", unpack=True)
 valid = np.isfinite(lon) & np.isfinite(lat) & np.isfinite(z)
 lon, lat, depth = lon[valid], lat[valid], -z[valid]
-# Equal axes define a sphere. Divide by R to match the mesh's unit outer radius.
+shell_depth = 1000.0
+assert 0 < depth.min() <= depth.max() < shell_depth
 xyz = uw.coordinates.geographic_to_cartesian(lon, lat, depth, a=R, b=R)
 points = np.column_stack(xyz) / R
+print(f"{len(points):,} samples at depths of {depth.min():.2f}–{depth.max():.2f} km")
 
 with view("01_sumatra") as plot:
     add_depth(plot, pv.PolyData(points), point_size=3)
-    plot.add_mesh(pv.Sphere(radius=0.012, center=up), color="#ef4938")
 
 # %% [markdown]
-# ## 2. Select a complete 21 × 21 grid
+# ## 2. Build the global background
 #
-# The 100–101°E, 2–1°S window has a sample every 0.05° in both directions.
-# Check each location before triangulating so missing values cannot leave
-# triangles spanning gaps in the data.
+# UW3 provides the coarse spherical shell. The orange points show the footprint
+# of the slab projected onto the outer sphere, before depth is applied.
 
 # %%
-window = (100 <= lon) & (lon <= 101) & (-2 <= lat) & (lat <= -1)
-patch = points[window]
-axis = np.arange(21) * 0.05
-grid = np.array(np.meshgrid(100 + axis, -2 + axis)).reshape(2, -1).T
-samples = np.column_stack((lon[window], lat[window]))
-order = np.lexsort((samples[:, 0], samples[:, 1]))
-np.testing.assert_allclose(samples[order], grid, atol=1e-8, rtol=0)
-assert 0 < depth[window].min() <= depth[window].max() < 175
-
-with view("02_samples") as plot:
-    add_depth(plot, pv.PolyData(patch), point_size=10, render_points_as_spheres=True)
-
-# %% [markdown]
-# ## 3. Triangulate the slab
-#
-# UW3 connects the 441 samples into an open sheet of 800 triangles.
-# Inspect the edges for gaps or folds before embedding the sheet.
-
-# %%
-slab = uw.meshing.FaultSurface("Slab", patch)
-slab.triangulate()
-surface = pv.PolyData.from_regular_faces(slab.points, slab.triangles)
-
-with view("03_triangles") as plot:
-    add_depth(plot, surface, show_edges=True, edge_color="#23344c")
-
-# %% [markdown]
-# ## 4. Build a spherical mesh
-#
-# The mesh extends 0.5° beyond the patch on each side and down to 175 km.
-# The shallow end is only 29 km deep, so the tetrahedra must be small enough
-# for UW3 to remesh around the slab without reaching the surface.
-
-# %%
-background = uw.meshing.RegionalSphericalBox(
-    SWcorner=[99.5, -2.5], NEcorner=[101.5, -0.5],
-    radiusOuter=1.0, radiusInner=1 - 175 / R,
-    numElementsLon=28, numElementsLat=28, numElementsDepth=22,
-    simplex=True, filename=str(output / "background.msh"),
+inner = 1 - shell_depth / R
+background = uw.meshing.SphericalShell(
+    radiusOuter=1.0, radiusInner=inner, cellSize=0.09,
+    filename=str(output / "background.msh"),
 )
-background.vtk(str(output / "background.vtu"))
-base = vis.mesh_to_pv_mesh(background, jupyter_backend="html")
-with view("04_background") as plot:
-    plot.add_mesh(base, **mesh_style)
+upper = vis.labelled_facets_to_pv_mesh(background, "Upper")
+directions = points / np.linalg.norm(points, axis=1)[:, None]
+
+with view("02_footprint") as plot:
+    plot.add_mesh(upper, **mesh_style)
+    plot.add_points(directions, color="#f06b37", point_size=3)
 
 # %% [markdown]
-# ## 5. Embed the slab
+# ## 3. Triangulate the footprint on the sphere
 #
-# `add_conforming_sheet` rebuilds nearby tetrahedra so their faces follow
-# the input triangles. The cutaway hides the southern half of the volume
-# to show the original sheet in orange. The mesh itself stays intact.
+# Add a transition from the 0.05° grid to the coarse globe outside the slab.
+# The convex hull of the unit directions triangulates the whole sphere.
+# Only triangles inside one original grid cell can carry the Slab label.
 
 # %%
-mesh = background.add_conforming_sheet(slab.points, slab.triangles, name="Slab")
-mesh.vtk(str(output / "embedded.vtu"))
-volume = vis.mesh_to_pv_mesh(mesh, jupyter_backend="html")
+spacing = 0.05
+ij = np.rint((np.column_stack((lon, lat)) - [lon.min(), lat.min()]) / spacing).astype(int)
+assert len(np.unique(ij, axis=0)) == len(points)
+padding = 64
+mask = np.zeros(ij.max(axis=0) + 1 + 2 * padding, dtype=bool)
+mask[tuple((ij + padding).T)] = True
+distance = distance_transform_edt(~mask)
 
-with view("05_cutaway") as plot:
-    plot.add_mesh(volume.clip(normal=north, origin=up, invert=False), **mesh_style)
-    plot.add_mesh(surface, color="#ff793f", lighting=False)
-    plot.add_mesh(base.extract_feature_edges(feature_angle=45), color="#728698")
+# Double the spacing in successive bands outside the data footprint.
+bands = []
+for step in (2, 4, 8, 16, 32):
+    sampled = distance[::step, ::step]
+    indices = np.argwhere((sampled >= step) & (sampled < 2 * step))
+    x, y = (indices * step - padding).T * spacing + np.array([[lon.min()], [lat.min()]])
+    bands.append(np.column_stack(uw.coordinates.geographic_to_cartesian(x, y, 0, a=1, b=1)))
+
+tree = cKDTree(directions)
+outside = upper.points[tree.query(upper.points)[0] > np.radians(60 * spacing)]
+globe = np.vstack([directions, *bands, outside])
+shell_faces = ConvexHull(globe).simplices
+local = shell_faces[(shell_faces < len(points)).all(axis=1)]
+triangles = local[(np.ptp(ij[local], axis=1) <= 1).all(axis=1)]
+assert len(np.unique(triangles)) == len(points)
+surface = pv.PolyData.from_regular_faces(points, triangles)
+print(f"{surface.n_faces:,} triangles, {surface.n_open_edges:,} rim edges")
+
+with view("03_surface") as plot:
+    add_depth(plot, surface, lighting=False)
 
 # %% [markdown]
-# ## 6. Verify the Slab label
+# ## 4. Fit a radial layer to the slab
 #
-# Read the `Slab` label from the new mesh. Each of the 800 triangles should
-# have a tetrahedron on both sides. An exterior face would have only one.
+# At the shallow end only 3 km separate the slab and the free surface.
+# Construct the mesh around the measured interface. Outside the footprint,
+# taper the intermediate layer to mid-shell depth and leave it unlabelled.
+
+# %%
+extra = globe[len(points):]
+gap, nearest = tree.query(extra)
+weight = np.clip(gap / np.radians(4), 0, 1)
+extra_depth = (1 - weight) * depth[nearest] + weight * shell_depth / 2
+middle = np.vstack([points, extra * (1 - extra_depth[:, None] / R)])
+nodes = np.vstack([globe, middle, inner * globe])
+n = len(globe)
+
+with view("04_global_layer") as plot:
+    layer = pv.PolyData.from_regular_faces(middle, shell_faces)
+    plot.add_mesh(layer, color="#a0b7cd", opacity=0.45)
+    plot.add_mesh(surface, color="#ee6733", lighting=False)
+
+# %% [markdown]
+# ## 5. Create conforming tetrahedra
+#
+# Each surface triangle defines a radial prism above and below the middle
+# layer. Sorting the vertex IDs gives adjacent prisms the same diagonal on
+# shared walls. Only the measured part of the middle layer is a fault surface.
+
+# %%
+a, b, c = np.sort(shell_faces, axis=1).T
+top = np.vstack([
+    np.column_stack((a, b, c, c+n)),
+    np.column_stack((a, b, b+n, c+n)),
+    np.column_stack((a, a+n, b+n, c+n)),
+])
+tetra = np.vstack([top, top + n])
+# Gmsh expects positive orientation. Process blocks to limit peak memory.
+for block in np.array_split(tetra, 20):
+    corners = nodes[block]
+    determinant = np.linalg.det(corners[:, 1:] - corners[:, :1])
+    assert np.all(determinant != 0)
+    flip = determinant < 0
+    block[flip] = block[flip][:, [1, 0, 2, 3]]
+
+
+class Boundary(Enum):
+    Upper = 1
+    Lower = 2
+    Slab = 3
+
+
+# %% Transfer the three surface labels and one volume to UW3 via Gmsh format.
+facets = np.vstack([shell_faces, shell_faces + 2*n, triangles + n])
+tags = np.repeat([1, 2, 3], [len(shell_faces), len(shell_faces), len(triangles)])
+groups = [tags.astype("int32"), np.full(len(tetra), 99999, dtype="int32")]
+names = {b.name: [b.value, 2] for b in Boundary}
+names["Elements"] = [99999, 3]
+filename = output / "sumatra.msh"
+meshio.write_points_cells(
+    filename, nodes, [("triangle", facets), ("tetra", tetra)],
+    cell_data={"gmsh:physical": groups, "gmsh:geometrical": groups},
+    field_data=names, file_format="gmsh22", binary=True,
+)
+mesh = uw.discretisation.Mesh(
+    str(filename), boundaries=Boundary, markVertices=True, useMultipleTags=True,
+    useRegions=True, coordinate_system_type=uw.coordinates.CoordinateSystemType.SPHERICAL,
+)
+mesh.vtk(str(output / "embedded.vtu"))
+volume = pv.read(output / "embedded.vtu")
+with view("05_cutaway") as plot:
+    plot.add_mesh(volume.slice(normal=up, origin=(0, 0, 0)), **mesh_style)
+    outer = vis.labelled_facets_to_pv_mesh(mesh, "Upper")
+    plot.add_mesh(outer.clip(normal=up, origin=(0, 0, 0)), **mesh_style)
+    plot.add_mesh(surface, color="#ff793f", lighting=False)
+
+# %% [markdown]
+# ## 6. Check the embedded interface
+#
+# Every labelled triangle must have a tetrahedron on each side. Compare the
+# extracted UW3 vertices with the original data to detect any displacement.
 
 # %%
 dm = mesh.dm
-faces = dm.getStratumIS("Slab", mesh.boundaries.Slab.value).getIndices().copy()
 first, end = dm.getHeightStratum(1)
+faces = dm.getStratumIS("Slab", mesh.boundaries.Slab.value).getIndices().copy()
 faces = faces[(faces >= first) & (faces < end)]
-assert len(faces) == slab.n_triangles == 800
+assert len(faces) == len(triangles)
 assert all(dm.getSupportSize(int(face)) == 2 for face in faces)
-start, stop = dm.getHeightStratum(0)
-print(f"{stop - start:,} tetrahedra, {len(faces)} internal Slab faces")
-
-# %% Inspect the UW3 interface and its 20 boundary edges per side.
 labelled = vis.labelled_facets_to_pv_mesh(mesh, "Slab")
-assert labelled.n_faces == len(faces)
+assert labelled.n_points == len(points) and labelled.n_faces == len(triangles)
+error, ids = cKDTree(labelled.points).query(points)
+assert error.max() < 1e-12 and len(np.unique(ids)) == len(points)
+print(f"{volume.n_cells:,} tetrahedra, {len(faces):,} internal Slab faces")
+quality = volume.cell_quality("scaled_jacobian")["scaled_jacobian"]
+assert quality.min() > 0
+print(f"Minimum scaled Jacobian {quality.min():.3g}. Check element quality before solving.")
+
 rim = labelled.extract_feature_edges(
     feature_edges=False, manifold_edges=False, non_manifold_edges=False
 )
-assert rim.n_cells == 80
+assert rim.n_cells == surface.n_open_edges
 with view("06_labelled_faces") as plot:
     add_depth(plot, labelled, lighting=False)
-    plot.add_mesh(rim, color="#142c45", line_width=5)
+    plot.add_mesh(rim, color="#142c45", line_width=3)
 
 # %% [markdown]
-# ## 7. Save the mesh and inspect two perpendicular slices
+# ## 7. Save the mesh and inspect the full slab
 #
-# The HDF5 file preserves the mesh labels. The VTK file holds the original
-# slab for comparison with the east–west and north–south sections.
+# The PETSc file retains the Slab label. The VTK file contains the input sheet.
+# This two-layer mesh resolves the interface but has elongated radial cells.
+# Refine the volume and assess convergence before using it for a flow solve.
 
 # %%
 mesh.write(str(output / "embedded.h5"), petsc_format=True)
-slab.to_vtk(str(output / "slab.vtk"))
-cross_section = volume.slice(normal=north, origin=up)
-
-with view("07_saved_mesh") as plot:
-    plot.add_mesh(cross_section, **mesh_style)
-    plot.add_mesh(volume.slice(normal=east, origin=up), **mesh_style)
-    plot.add_mesh(surface, color="#ff793f", lighting=False)
+surface.save(output / "slab.vtk")
+with view("07_saved_mesh", section=True) as plot:
+    add_depth(plot, labelled, lighting=False)
+    plot.add_mesh(labelled.slice(normal=north, origin=up), color="red", line_width=5)
 
 # %% [markdown]
-# ## 8. Trace the interface on the central section
+# ## 8. Inspect an east–west section near Sumatra
 #
-# The 3D view traces the labelled faces in red. The 2D plot below cuts
-# the original slab along the same plane. Both traces should follow the
-# edges of the sliced tetrahedra.
+# Restrict only the section view to the near side of the globe. Compare the
+# labelled mesh trace in red with the original slab in the depth plot.
 
 # %%
+cross_section = volume.slice(normal=north, origin=up).clip(
+    normal=up, origin=0.78 * up, invert=False
+)
+for side in (east, -east):
+    cross_section = cross_section.clip(normal=side, origin=side * 800 / R)
 trace = labelled.slice(normal=north, origin=up)
-with view("08_section") as plot:
+with view("08_section", section=True) as plot:
     plot.add_mesh(cross_section, **mesh_style)
     plot.add_mesh(trace, color="#c23216", line_width=6)
 
