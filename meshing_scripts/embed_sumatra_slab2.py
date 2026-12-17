@@ -1,7 +1,7 @@
 # %% [markdown]
 # # Embed the full Sumatra Slab2 surface
 #
-# Use the full 0.05° depth grid to build a regional spherical shell with shared
+# Use the full 0.05° depth grid to build a full spherical shell with shared
 # tetrahedron faces. The slab has no assigned thickness or slip law.
 # Run in order with the UW3 `amr-dev` kernel. Plots appear below each cell.
 
@@ -20,12 +20,13 @@ root = Path.cwd()
 if root.name == "meshing_scripts":
     root = root.parent
 data = root / "data/PlateTectonicsTools/Slab2_AComprehe/Slab2Distribute_Mar2018/Slab2_TXT"
-output = root / "output" / "sumatra_slab2_mesh"
+global_shell = True  # Set False for the smaller regional model.
+output = root / "output" / ("sumatra_global" if global_shell else "sumatra_slab2_mesh")
 output.mkdir(parents=True, exist_ok=True)
 R = 6371.0  # Earth radius in km
-shell_depth = 1000.0
+shell_depth = R - 3480.0 if global_shell else 1000.0
 southwest, northeast = [87, -16], [138, 31]
-far_size = 110.0  # Target edge length in km away from the slab
+far_size = 450.0 if global_shell else 110.0  # Target edge length in km away from the slab
 
 # %% Local axes and shared PyVista settings
 # East, north and up at the section centre orient the camera and section planes.
@@ -151,7 +152,7 @@ with view("02_surface") as plot:
 surface.save(output / "slab.vtk")
 
 # %% [markdown]
-# ## 3. Grade the regional mesh near the trench
+# ## 3. Grade the spherical mesh near the trench
 #
 # Project shallow samples onto the upper sphere. Use smaller target lengths
 # where less rock separates the sheet from the surface. Extra size samples
@@ -169,6 +170,10 @@ targets = np.vstack([directions[shallow], centres])
 target_depth = np.r_[depth[shallow], np.minimum(depth[tip].mean(axis=1), 10)]
 bands = np.searchsorted([4.5, 7, 10, 16, 26, 48, 90], target_depth)
 sizes = np.array([0.85, 1.1, 1.4, 2.5, 5, 9, 18, 32])[bands]
+if global_shell:
+    # Keep a buffer around the deeper slab as the mesh coarsens into the mantle.
+    targets = np.vstack([targets, points[~shallow]])
+    sizes = np.r_[sizes, np.minimum(110.0, 10 * np.ceil(depth[~shallow] / 30))]
 sizes = np.minimum(sizes, far_size / 2)
 
 with view("03_targets") as plot:
@@ -176,12 +181,17 @@ with view("03_targets") as plot:
                     scalar_bar_args={"title": "Target edge (km)", "color": "#213754"})
 
 # %% Generate a graded spherical mesh with UW3. All lengths are in Earth radii.
-refined = uw.meshing.RegionalSphericalBox(
-    SWcorner=southwest, NEcorner=northeast, radiusOuter=1.0,
-    radiusInner=1 - shell_depth / R, simplex=True, cellSize=far_size / R,
+settings = dict(
+    radiusOuter=1.0, radiusInner=1 - shell_depth / R, cellSize=far_size / R,
     refinement_points=targets, refinement_sizes=sizes / R, grading=0.30,
     filename=str(output / "background.msh"),
 )
+if global_shell:
+    refined = uw.meshing.SphericalShell(**settings)
+else:
+    refined = uw.meshing.RegionalSphericalBox(
+        SWcorner=southwest, NEcorner=northeast, simplex=True, **settings
+    )
 refined.vtk(str(output / "refined.vtu"))
 grid = pv.read(output / "refined.vtu")
 print(f"{grid.n_cells:,} tetrahedra before embedding")
@@ -208,7 +218,7 @@ for label, mask in [("Trench", near), ("Far field", far)]:
 
 # A point can lie inside the region but still share a tetrahedron with a wall.
 containing = grid.find_containing_cell(points)
-assert np.all(containing >= 0), "Some Slab2 samples lie outside the regional mesh"
+assert np.all(containing >= 0), "Some Slab2 samples lie outside the shell"
 skin = grid.extract_surface(algorithm="dataset_surface")
 at_wall = np.isin(containing, skin.cell_data["vtkOriginalCellIds"])
 print(f"{at_wall.sum():,} slab samples in boundary tetrahedra")
@@ -221,7 +231,10 @@ with view("04_refined") as plot:
 
 # %% Inspect the input sheet against the refined mesh before cutting it.
 with view("05_cutaway") as plot:
-    for side in ("Lower", "North", "West", "East"):
+    if global_shell:
+        upper = vis.labelled_facets_to_pv_mesh(refined, "Upper")
+        plot.add_mesh(upper.clip(normal=up, origin=(0, 0, 0)), **mesh_style)
+    for side in (("Lower",) if global_shell else ("Lower", "North", "West", "East")):
         plot.add_mesh(vis.labelled_facets_to_pv_mesh(refined, side), **mesh_style)
     plot.add_mesh(surface, color="#ff793f", lighting=False)
 
@@ -301,6 +314,9 @@ with view("07_saved_mesh", section=True) as plot:
 
 # %%
 cross_section = volume.slice(normal=north, origin=up)
+if global_shell:
+    # Keep the upper mantle below Sumatra and exclude the antipodal section.
+    cross_section = cross_section.clip(normal=-up, origin=up * (1 - 1000 / R))
 for side in (east, -east):
     cross_section = cross_section.clip(normal=side, origin=side * 800 / R)
 trace = labelled.slice(normal=north, origin=up)

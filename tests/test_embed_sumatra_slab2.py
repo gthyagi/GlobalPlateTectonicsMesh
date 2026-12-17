@@ -17,9 +17,16 @@ DEPTH = Path("data/PlateTectonicsTools/Slab2_AComprehe/Slab2Distribute_Mar2018/"
              "Slab2_TXT/sum_slab2_dep_02.23.18.xyz")
 
 
+def regional_notebook():
+    notebook = jupytext.read(SCRIPT, fmt="py:percent")
+    settings = next(cell for cell in notebook.cells if "global_shell =" in cell.source)
+    settings.source = settings.source.replace("global_shell = True", "global_shell = False")
+    return notebook
+
+
 def test_patch_embedding(tmp_path, monkeypatch):
     monkeypatch.delenv("PYVISTA_OFF_SCREEN", raising=False)
-    notebook = jupytext.read(SCRIPT, fmt="py:percent")
+    notebook = regional_notebook()
     source = tmp_path / DEPTH
     source.parent.mkdir(parents=True)
     if (ROOT / DEPTH).exists():
@@ -119,7 +126,7 @@ def test_full_regional_refinement(tmp_path):
     source = tmp_path / DEPTH
     source.parent.mkdir(parents=True)
     source.symlink_to(ROOT / DEPTH)
-    notebook = jupytext.read(SCRIPT, fmt="py:percent")
+    notebook = regional_notebook()
     cut = next(i for i, cell in enumerate(notebook.cells)
                if ".add_conforming_sheet(" in cell.source)
     notebook.cells = notebook.cells[:cut]
