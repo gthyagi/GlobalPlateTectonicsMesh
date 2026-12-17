@@ -9,7 +9,7 @@ __pycache__/
 .meshes/
 build/
 dist/
-output/
+/sumatra_slab2_spherical_mesh_output/
 examples/tetgen_1.6
 examples/*.vtk
 /data/*

@@ -19,14 +19,14 @@ root = Path.cwd()
 if root.name == "meshing_scripts":
     root = root.parent
 data = root / "data/PlateTectonicsTools/Slab2_AComprehe/Slab2Distribute_Mar2018/Slab2_TXT"
-output = root / "output"
+output = root / "sumatra_slab2_spherical_mesh_output"
 output.mkdir(exist_ok=True)
 backend = "html"  # Use "static" for inline PNGs.
 R = 6371.0  # Earth radius in km
 
 # %% Local axes and shared PyVista settings
 # East, north and up at the patch centre orient the camera and section planes.
-# Each view is saved as HTML and PNG under output/.
+# Each view is saved as HTML and PNG in the same directory as the mesh.
 centre = np.radians(100.5)
 east = np.array([-np.sin(centre), np.cos(centre), 0])
 up = np.array(uw.coordinates.geographic_to_cartesian(100.5, -1.5, 0, a=R, b=R)) / R

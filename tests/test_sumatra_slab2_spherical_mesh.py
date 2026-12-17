@@ -12,7 +12,7 @@ import pyvista as pv
 from scipy.spatial import cKDTree
 
 ROOT = Path(__file__).resolve().parents[1]
-SCRIPT = ROOT / "meshing_scripts/embed_slab2.py"
+SCRIPT = ROOT / "meshing_scripts/embed_sumatra_slab2_in_spherical_mesh.py"
 DEPTH = Path("data/PlateTectonicsTools/Slab2_AComprehe/Slab2Distribute_Mar2018/"
              "Slab2_TXT/sum_slab2_dep_02.23.18.xyz")
 
@@ -30,7 +30,7 @@ def test_slab_embedding(tmp_path):
         np.savetxt(source, grid.reshape(-1, 3), delimiter=",")
 
     NotebookClient(notebook, timeout=180).execute(cwd=str(tmp_path))
-    output = tmp_path / "output"
+    output = tmp_path / "sumatra_slab2_spherical_mesh_output"
     assert (output / "section.png").read_bytes().startswith(b"\x89PNG")
     assert all(item.is_file() for item in output.iterdir())
     assert len(list(output.glob("*.html"))) == 8

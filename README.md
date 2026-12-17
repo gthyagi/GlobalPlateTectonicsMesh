@@ -1,6 +1,6 @@
 # Global Plate Tectonics Mesh
 
-[embed_slab2.py](meshing_scripts/embed_slab2.py) is a single Python script
+[embed_sumatra_slab2_in_spherical_mesh.py](meshing_scripts/embed_sumatra_slab2_in_spherical_mesh.py) is a single Python script
 organised into notebook-style code cells (`# %%`) and explanatory Markdown
 cells (`# %% [markdown]`). It embeds a curved Sumatra slab interface in a
 regional Underworld3 tetrahedral mesh.
@@ -17,13 +17,13 @@ regional Underworld3 tetrahedral mesh.
 ## Run as a Python script
 
 From the repository root in the local `uw3_activate` terminal, run
-`python meshing_scripts/embed_slab2.py`. The script saves the visualisations
+`python meshing_scripts/embed_sumatra_slab2_in_spherical_mesh.py`. The script saves the visualisations
 without opening any windows. To activate Pixi manually, adjust the manifest
 path for your UW3 checkout and run the following commands.
 
 ```sh
 pixi shell --as-is --manifest-path ../uw3_git_gthyagi_latest/underworld3/pixi.toml -e amr-dev
-python meshing_scripts/embed_slab2.py
+python meshing_scripts/embed_sumatra_slab2_in_spherical_mesh.py
 ```
 
 Run in serial. Tested with Python 3.12 and UW3 commit `90be8a33`.
@@ -38,7 +38,7 @@ these objects directly in memory.
 Each stage includes a PyVista view. Drag to rotate, shift-drag to pan and
 scroll to zoom. The script uses the Trame HTML exporter in `amr-dev`.
 If your viewer blocks interactive frames, set `backend = "static"` in the
-settings cell and rerun. Open any HTML file in `output/`
+settings cell and rerun. Open any HTML file in `sumatra_slab2_spherical_mesh_output/`
 in a browser for independent interaction.
 
 | View | What to inspect |
@@ -67,7 +67,7 @@ gaps and proximity to the domain boundary.
 
 ## Outputs and validation
 
-Rerunning replaces files in `output/`.
+Rerunning replaces files in `sumatra_slab2_spherical_mesh_output/`.
 
 | File | Contents |
 | --- | --- |
