@@ -32,8 +32,9 @@ depth="$slab2/Slab2_TXT/sum_slab2_dep_02.23.18.xyz"
 
 The XYZ file has three comma-separated columns without a header. Longitude
 and latitude are in degrees. The third column is signed depth in kilometres,
-negative below the surface. The reader drops non-finite rows and reverses
-the depth sign. The coordinate conversion uses a spherical Earth of radius
+negative below the surface. The [shared XYZ reader](../examples/slab2_xyz.py)
+drops non-finite rows and reverses the depth sign. Example 02 calls
+`uw.coordinates.geographic_to_cartesian` with a spherical Earth of radius
 6,371 km and scales the surface radius to one. Longitude zero points along
 +X, 90°E along +Y and the north pole along +Z.
 

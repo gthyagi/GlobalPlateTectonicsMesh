@@ -2,7 +2,7 @@
 
 import argparse
 
-from gptmesh.slab2 import read_depth_xyz
+from slab2_xyz import read_depth_xyz
 
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("xyz")

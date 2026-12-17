@@ -1,8 +1,8 @@
 # Global Plate Tectonics Mesh
 
-Prepare Slab2 depth data as fault surfaces for Underworld3 (UW3). The first
-example uses a small patch of the Sumatra slab. It generates two independent
-objects in the same Earth-centred coordinate system.
+These examples use Underworld3 (UW3) directly to create a Sumatra slab
+surface and a regional mesh. Both use Earth-centred Cartesian coordinates
+in units of Earth radii. There is no local Python package to install.
 
 - `output/sumatra.vtk` is an open, triangulated UW3 `FaultSurface`.
 - `output/regional.msh` is a tetrahedral UW3 `RegionalSphericalBox`.
@@ -16,8 +16,8 @@ follow the slab.
 ## Run with the existing UW3 environment
 
 Run these commands from the repository root. The `uw-python` launcher uses
-Pixi's existing `amr-dev` environment and adds this checkout's `src/` to the
-Python path. It does not install packages, rebuild UW3 or update the lockfile.
+Pixi's existing `amr-dev` environment. It leaves the installed packages,
+UW3 build and lockfile unchanged.
 It expects UW3 at `../uw3_git_gthyagi_latest/underworld3`. To use another
 checkout, export `UW3_ROOT` pointing to the directory containing its
 `pixi.toml`. Tested with UW3 commit `90be8a33` and Python 3.12.
@@ -43,12 +43,29 @@ small window has continuous coverage. Triangulating the whole cloud could
 bridge gaps or fill concave boundaries. Inspect the surface before using a
 different region. Rerunning the examples replaces the corresponding outputs.
 
-## Repository layout
+## How the examples work
 
-- [src/gptmesh](src/gptmesh) contains the XYZ reader, coordinate conversion
-  and UW3 surface construction.
-- [examples](examples) contains the three runnable steps.
-- [tests](tests) uses synthetic data, including a VTK round trip.
-- [legacy](https://github.com/gthyagi/GlobalPlateTectonicsMesh/tree/legacy)
-  preserves the original experiments and volumetric workflows. Generated
-  files under `examples/output/` remain local and are separate from `output/`.
+1. [Read Slab2](examples/01_read_slab2.py) reports the valid sample count
+   and depth range. The two data examples share a small [NumPy reader](examples/slab2_xyz.py)
+   for the Slab2 XYZ format.
+2. [Create the fault surface](examples/02_create_fault_surface.py) passes
+   longitude, latitude and positive-down depth to
+   `uw.coordinates.geographic_to_cartesian`. Equal axes of 6,371 km select
+   a sphere. Dividing the returned Cartesian coordinates by 6,371 matches
+   the unit outer radius of the regional mesh. The example calls
+   `uw.meshing.FaultSurface.triangulate()` and saves the open surface as VTK.
+3. [Generate the background mesh](examples/03_regional_spherical_mesh.py)
+   calls `uw.meshing.RegionalSphericalBox` with tetrahedral elements over
+   98–101°E, 3°S–0°, from the surface to 150 km depth.
+
+## Validation
+
+The [tests](tests/test_examples.py) run the scripts in temporary directories.
+They check missing and malformed data, the Sumatra window, and the coordinates
+of the saved VTK surface using UW3's inverse conversion. They also use
+`meshio` to check the Gmsh file for positive tetrahedron volumes and the
+expected inner and outer radii.
+
+The [legacy branch](https://github.com/gthyagi/GlobalPlateTectonicsMesh/tree/legacy)
+preserves the original experiments and volumetric workflows. Generated
+files under `examples/output/` remain local and separate from `output/`.

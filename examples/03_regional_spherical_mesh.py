@@ -4,7 +4,7 @@ from pathlib import Path
 
 import underworld3 as uw
 
-from gptmesh.coordinates import EARTH_RADIUS_KM
+EARTH_RADIUS_KM = 6371.0
 
 Path("output").mkdir(exist_ok=True)
 mesh = uw.meshing.RegionalSphericalBox(

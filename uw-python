@@ -7,5 +7,4 @@ if [ ! -f "$uw3/pixi.toml" ]; then
     echo "Set UW3_ROOT to the UW3 checkout containing pixi.toml." >&2
     exit 1
 fi
-export PYTHONPATH="$root/src${PYTHONPATH:+:$PYTHONPATH}"
 exec pixi run --manifest-path "$uw3/pixi.toml" --as-is -e amr-dev python "$@"
