@@ -258,8 +258,8 @@ def slab_normals(points, triangles):
 
 
 # %% Improve an existing regional ribbon without overwriting the input mesh.
-def repair_ribbon(*, subdivide=False, steiner=False):
-    """Repair the full mesh first, then optionally retriangulate only the ribbon."""
+def repair_ribbon(*, subdivide=False, steiner=False, exterior=False):
+    """Repair the full mesh or refine the ribbon interior or exterior separately."""
     from underworld3.utilities._plex_topology import closure_points
 
     source = root / "output" / f"sumatra_regional_{spacing:.2f}deg_ribbon_5km"
@@ -269,12 +269,17 @@ def repair_ribbon(*, subdivide=False, steiner=False):
     folder = source / ("subdivision" if subdivide else "quality")
     if steiner:
         baseline, folder = source / "subdivision", source / "steiner"
+    if exterior:
+        baseline, folder = source / "quality", source / "exterior"
     original = uw.discretisation.Mesh(str(baseline / "mesh.h5"), simplex=True)
     slab = pv.read(source / ("refined_slab.vtk" if adaptive_ribbon else "slab.vtk"))
     normals = slab["OffsetNormal"] if adaptive_ribbon else slab_normals(slab.points, slab.regular_faces)
     before = pv.read(baseline / "mesh.vtu")
     print(f"Before repair: {(before['ScaledJacobian'] < 0.01).sum():,} cells below 0.01")
-    if subdivide or steiner:
+    if exterior:
+        # Fix the shallow gap between the wall and the labelled ribbon rim.
+        repaired = original.improve_ribbon_exterior("WeakZone", 72, min_scaled_jacobian=0.01)
+    elif subdivide or steiner:
         # Each accepted pass reduces the number of cells below the target.
         repaired = original
         while True:
@@ -314,15 +319,26 @@ def repair_ribbon(*, subdivide=False, steiner=False):
     centre_id = np.argmin(np.linalg.norm(slab.points / np.linalg.norm(
         slab.points, axis=1, keepdims=True) - up, axis=1))
     result = save_ribbon(repaired, zone, folder, slab.points, normals, slab.points[centre_id])
+    if exterior:
+        # Compare connectivity and coordinates of every protected tetrahedron.
+        def ribbon_cells(grid):
+            cells = grid.cells_dict[pv.CellType.TETRA][grid["WeakZone"].astype(bool)]
+            return np.unique(np.sort(cells, axis=1), axis=0)
+
+        fixed_cells = ribbon_cells(before)
+        np.testing.assert_array_equal(ribbon_cells(result), fixed_cells)
+        ids = np.unique(fixed_cells)
+        np.testing.assert_array_equal(result.points[ids], before.points[ids])
     old_zone = before.extract_cells(before["WeakZone"].astype(bool))
     np.testing.assert_allclose([result.volume, result.extract_cells(zone).volume],
                                [before.volume, old_zone.volume], rtol=1e-10, atol=0)
     return repaired
 
 
-repair_modes = {"--repair-ribbon", "--subdivide-ribbon", "--steiner-ribbon"}
+repair_modes = {"--exterior-ribbon", "--repair-ribbon", "--subdivide-ribbon", "--steiner-ribbon"}
 if __name__ == "__main__" and repair_modes.intersection(sys.argv):
-    repair_ribbon(subdivide="--subdivide-ribbon" in sys.argv, steiner="--steiner-ribbon" in sys.argv)
+    repair_ribbon(subdivide="--subdivide-ribbon" in sys.argv, steiner="--steiner-ribbon" in sys.argv,
+                  exterior="--exterior-ribbon" in sys.argv)
     raise SystemExit
 
 

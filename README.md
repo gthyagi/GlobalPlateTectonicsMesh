@@ -37,10 +37,12 @@ For the full 0.25° regional model, run
 ```sh
 python meshing_scripts/embed_sumatra_slab2.py --adaptive-ribbon
 python meshing_scripts/embed_sumatra_slab2.py --adaptive-ribbon --repair-ribbon
+python meshing_scripts/embed_sumatra_slab2.py --adaptive-ribbon --exterior-ribbon
 ```
 
 In VS Code, restart the UW3 kernel, set `adaptive_ribbon = True` and run through
-**Full regional weak zone**. Call `repair_ribbon()` for the optional second pass.
+**Full regional weak zone**. Then call `repair_ribbon()` followed by
+`repair_ribbon(exterior=True)`.
 
 UW3's `place_fault_ribbon(refine_to=0.01)` splits shared edges where the
 predicted scaled Jacobian is too low. New nodes stay on the original triangles.
@@ -52,7 +54,10 @@ In `output/sumatra_regional_0.25deg_ribbon_5km/adaptive/`, open
 `06_refinement.html` for the added nodes, `ribbon.html` for the regional view
 and `section.html` for a cross-section. Each triangle in `refined_slab.vtk`
 has a `ParentFace` index into `slab.vtk`. The second pass saves the repaired
-`mesh.h5` and `mesh.vtu` in `quality/`.
+`mesh.h5` and `mesh.vtu` in `quality/`. The last pass uses
+`improve_ribbon_exterior("WeakZone", 72)` to repair surrounding tetrahedra
+while keeping the ribbon fixed. Open the final mesh and views in `exterior/`.
+When changing `spacing`, rerun all three steps and check the count below 0.01.
 
 ### Unrefined comparison
 
