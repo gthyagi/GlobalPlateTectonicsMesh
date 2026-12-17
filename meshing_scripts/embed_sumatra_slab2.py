@@ -19,7 +19,7 @@ root = Path.cwd()
 if root.name == "meshing_scripts":
     root = root.parent
 data = root / "data/PlateTectonicsTools/Slab2_AComprehe/Slab2Distribute_Mar2018/Slab2_TXT"
-output = root / "sumatra_slab2_spherical_mesh_output"
+output = root / "sumatra_slab2_mesh"
 output.mkdir(exist_ok=True)
 backend = "html"  # Use "static" for inline PNGs.
 R = 6371.0  # Earth radius in km

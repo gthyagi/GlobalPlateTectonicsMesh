@@ -1,6 +1,6 @@
 # Geological inputs for UW3 meshing
 
-The [Sumatra script](../meshing_scripts/embed_sumatra_slab2_in_spherical_mesh.py) uses one
+The [Sumatra script](../meshing_scripts/embed_sumatra_slab2.py) uses one
 depth grid. Slab thickness is optional because the interface is a surface.
 
 ## Local data directory
