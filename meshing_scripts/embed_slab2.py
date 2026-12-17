@@ -1,6 +1,9 @@
 # %% [markdown]
 # # Embed a Sumatra Slab2 patch in UW3
-# Run in order with the amr-dev kernel.
+#
+# Build a spherical mesh in which the slab surface is a set of shared
+# tetrahedron faces. The slab has no assigned thickness or slip law.
+# Run the cells in order with the UW3 `amr-dev` kernel.
 
 # %%
 from contextlib import contextmanager
@@ -21,10 +24,12 @@ data = root / "data/PlateTectonicsTools/Slab2_AComprehe/Slab2Distribute_Mar2018/
 output = root / "output/slab2"
 views = output / "views"
 views.mkdir(parents=True, exist_ok=True)
-interactive = True
+interactive = True  # Set False for inline PNGs instead of interactive HTML.
 R = 6371.0  # Earth radius in km
 
 # %% Local axes and shared PyVista settings
+# East, north and up at the patch centre orient the camera and section planes.
+# Each view is saved as HTML and PNG under output/slab2/views/.
 centre = np.radians(100.5)
 east = np.array([-np.sin(centre), np.cos(centre), 0])
 up = np.array(uw.coordinates.geographic_to_cartesian(100.5, -1.5, 0, a=R, b=R)) / R
@@ -65,12 +70,16 @@ def add_depth(plot, geometry, limits=(20, 120), **style):
 
 # %% [markdown]
 # ## 1. Load Sumatra depths
-# The red marker shows the patch centre.
+#
+# Slab2 stores longitude and latitude in degrees and depth in kilometres,
+# negative below the surface. UW3 expects positive-down depth. The red marker
+# shows where the selected patch lies beneath the Earth's surface.
 
 # %%
 lon, lat, z = np.loadtxt(data / "sum_slab2_dep_02.23.18.xyz", delimiter=",", unpack=True)
 valid = np.isfinite(lon) & np.isfinite(lat) & np.isfinite(z)
 lon, lat, depth = lon[valid], lat[valid], -z[valid]
+# Equal axes define a sphere. Divide by R to match the mesh's unit outer radius.
 xyz = uw.coordinates.geographic_to_cartesian(lon, lat, depth, a=R, b=R)
 points = np.column_stack(xyz) / R
 
@@ -80,7 +89,10 @@ with view("01_sumatra") as plot:
 
 # %% [markdown]
 # ## 2. Select a complete 21 × 21 grid
-# Missing samples can leave triangles spanning gaps.
+#
+# The 100–101°E, 2–1°S window has a sample every 0.05° in both directions.
+# Check each location before triangulating so missing values cannot leave
+# triangles spanning gaps in the data.
 
 # %%
 window = (100 <= lon) & (lon <= 101) & (-2 <= lat) & (lat <= -1)
@@ -97,6 +109,9 @@ with view("02_samples") as plot:
 
 # %% [markdown]
 # ## 3. Triangulate the slab
+#
+# UW3 connects the 441 samples into an open sheet of 800 triangles.
+# Inspect the edges for gaps or folds before embedding the sheet.
 
 # %%
 slab = uw.meshing.FaultSurface("Slab", patch)
@@ -108,7 +123,10 @@ with view("03_triangles") as plot:
 
 # %% [markdown]
 # ## 4. Build a spherical mesh
-# Leave room around the slab for local remeshing.
+#
+# The mesh extends 0.5° beyond the patch on each side and down to 175 km.
+# The shallow end is only 29 km deep, so the tetrahedra must be small enough
+# for UW3 to remesh around the slab without reaching the surface.
 
 # %%
 background = uw.meshing.RegionalSphericalBox(
@@ -124,7 +142,10 @@ with view("04_background") as plot:
 
 # %% [markdown]
 # ## 5. Embed the slab
-# Clip the view to reveal the interface.
+#
+# `add_conforming_sheet` rebuilds nearby tetrahedra so their faces follow
+# the input triangles. The cutaway hides the southern half of the volume
+# to show the original sheet in orange. The mesh itself stays intact.
 
 # %%
 mesh = background.add_conforming_sheet(slab.points, slab.triangles, name="Slab")
@@ -138,7 +159,9 @@ with view("05_cutaway") as plot:
 
 # %% [markdown]
 # ## 6. Verify the Slab label
-# Each internal face must touch two tetrahedra.
+#
+# Read the `Slab` label from the new mesh. Each of the 800 triangles should
+# have a tetrahedron on both sides. An exterior face would have only one.
 
 # %%
 dm = mesh.dm
@@ -150,7 +173,8 @@ assert all(dm.getSupportSize(int(face)) == 2 for face in faces)
 start, stop = dm.getHeightStratum(0)
 print(f"{stop - start:,} tetrahedra, {len(faces)} internal Slab faces")
 
-# %% Extract the labelled faces and their free rim.
+# %% Reconstruct the surface from the labelled PETSc faces.
+# The dark outline should follow the four sides of the patch, 20 edges per side.
 section = dm.getCoordinateSection()
 coordinates = dm.getCoordinatesLocal()
 corners = np.array([dm.getVecClosure(section, coordinates, int(face)) for face in faces])
@@ -166,6 +190,9 @@ with view("06_labelled_faces") as plot:
 
 # %% [markdown]
 # ## 7. Save the mesh and inspect two perpendicular slices
+#
+# The HDF5 file preserves the mesh labels. The VTK file holds the original
+# slab for comparison with the east–west and north–south sections.
 
 # %%
 mesh.write(str(output / "embedded.h5"), petsc_format=True)
@@ -179,6 +206,10 @@ with view("07_saved_mesh") as plot:
 
 # %% [markdown]
 # ## 8. Trace the interface on the central section
+#
+# The 3D view traces the labelled faces in red. The 2D plot below cuts
+# the original slab along the same plane. Both traces should follow the
+# edges of the sliced tetrahedra.
 
 # %%
 trace = labelled.slice(normal=north, origin=up)
