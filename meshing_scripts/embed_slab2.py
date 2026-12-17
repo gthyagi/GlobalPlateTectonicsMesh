@@ -14,6 +14,7 @@ import pyvista as pv
 import underworld3 as uw
 import underworld3.visualisation as vis
 
+# %% Data paths and settings
 root = Path.cwd()
 if root.name == "meshing_scripts":
     root = root.parent
