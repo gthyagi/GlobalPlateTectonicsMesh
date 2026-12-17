@@ -7,12 +7,12 @@ import sys
 import numpy as np
 import pytest
 
-EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
+SCRIPTS = Path(__file__).resolve().parents[1] / "meshing_scripts"
 
 
-def run_example(directory, script, *args, check=True):
+def run_script(directory, script, *args, check=True):
     return subprocess.run(
-        [sys.executable, EXAMPLES / script, *args],
+        [sys.executable, SCRIPTS / script, *args],
         cwd=directory, capture_output=True, text=True, check=check,
     )
 
@@ -20,7 +20,7 @@ def run_example(directory, script, *args, check=True):
 def test_depth_and_missing_samples(tmp_path):
     path = tmp_path / "depth.xyz"
     path.write_text("99,-1,-25\n100,-1,NaN\nNaN,-2,-10\n")
-    result = run_example(tmp_path, "01_read_slab2.py", path)
+    result = run_script(tmp_path, "01_read_slab2.py", path)
     assert "1 samples, depth 25.00 to 25.00 km" in result.stdout
 
 
@@ -31,7 +31,7 @@ def test_depth_and_missing_samples(tmp_path):
 def test_invalid_grid(tmp_path, contents, message):
     path = tmp_path / "depth.xyz"
     path.write_text(contents)
-    result = run_example(tmp_path, "01_read_slab2.py", path, check=False)
+    result = run_script(tmp_path, "01_read_slab2.py", path, check=False)
     assert result.returncode != 0
     assert message in result.stderr
 
@@ -39,7 +39,7 @@ def test_invalid_grid(tmp_path, contents, message):
 def test_outside_sumatra(tmp_path):
     path = tmp_path / "depth.xyz"
     path.write_text("10,0,-1\n11,0,-2\n11,1,-3\n")
-    result = run_example(tmp_path, "02_create_fault_surface.py", path, check=False)
+    result = run_script(tmp_path, "02_create_fault_surface.py", path, check=False)
     assert result.returncode == 2
     assert "Expected Sumatra samples" in result.stderr
 
@@ -51,7 +51,7 @@ def test_sumatra_surface(tmp_path):
                         for i in range(4) for j in range(4)])
     path = tmp_path / "depth.xyz"
     np.savetxt(path, np.vstack([samples, [110, 0, -50], [99, -1, np.nan]]), delimiter=",")
-    run_example(tmp_path, "02_create_fault_surface.py", path)
+    run_script(tmp_path, "02_create_fault_surface.py", path)
     surface = uw.meshing.FaultSurface.from_vtk(str(tmp_path / "output/sumatra.vtk"))
     assert surface.n_points == len(samples)
     assert surface.n_triangles > 0
@@ -65,7 +65,7 @@ def test_sumatra_surface(tmp_path):
 def test_regional_mesh(tmp_path):
     import meshio
 
-    run_example(tmp_path, "03_regional_spherical_mesh.py")
+    run_script(tmp_path, "03_regional_spherical_mesh.py")
     mesh = meshio.read(tmp_path / "output/regional.msh")
     cells = mesh.cells_dict["tetra"]
     assert len(cells) > 0
