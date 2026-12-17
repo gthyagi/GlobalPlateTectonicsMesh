@@ -54,6 +54,30 @@ def fit_view(plot, margin=0.06, footer=0.0):
     plot.reset_camera_clipping_range()
 
 
+def show_view(plot, title, margin=0.06, footer=0.0):
+    """Fit the output to the notebook pane or a resizable desktop window."""
+    if plot.notebook:
+        from IPython.display import display
+
+        # Keep the camera's aspect ratio as the VS Code output pane changes width.
+        width, height = plot.window_size
+        widget = plot.show(
+            jupyter_backend="html", return_viewer=True,
+            jupyter_kwargs={"width": "calc(100% - 2px)", "height": "calc(100% - 2px)"},
+        )
+        widget.layout.width = "100%"
+        widget.value = f'<div style="aspect-ratio: {width} / {height}">{widget.value}</div>'
+        display(widget)
+        return
+
+    def resize(window, event):
+        if min(window.GetSize()) > 0:
+            fit_view(plot, margin, footer)
+
+    plot.render_window.AddObserver("WindowResizeEvent", resize)
+    plot.show(title=title)
+
+
 @contextmanager
 def view(name):
     """Display inline in Jupyter or in a native window from the terminal."""
@@ -63,13 +87,14 @@ def view(name):
         plot.set_background("#f5f8fb")
         yield plot
         plot.view_vector(0.65 * east - north + 0.55 * up, viewup=up)
-        fit_view(plot, footer=0.13 if plot.scalar_bars else 0.0)
+        footer = 0.13 if plot.scalar_bars else 0.0
+        fit_view(plot, footer=footer)
         # Save the initial camera view before the user rotates or closes the window.
         if not plot.off_screen:
             plot.show(title=name, interactive=False, auto_close=False)
         plot.screenshot(path.with_suffix(".png"))
         plot.trame.export_html(path.with_suffix(".html"))
-        plot.show(title=name, jupyter_backend="html" if plot.notebook else None)
+        show_view(plot, name, footer=footer)
     finally:
         plot.close()
 
@@ -243,4 +268,5 @@ plot.show_bounds(xtitle="East (km)", ytitle="Depth (km)", show_zaxis=False,
 if not plot.off_screen:
     plot.show(title="Sumatra section", interactive=False, auto_close=False)
 plot.screenshot(output / "section.png")
-plot.show(title="Sumatra section", jupyter_backend="html" if plot.notebook else None)
+show_view(plot, "Sumatra section", margin=0.12)
+plot.close()

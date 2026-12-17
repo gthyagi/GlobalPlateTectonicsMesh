@@ -37,6 +37,13 @@ def test_slab_embedding(tmp_path, monkeypatch):
         if "application/vnd.jupyter.widget-view+json" in out.get("data", {})
     ]
     assert len(widgets) == 9
+    states = notebook.metadata.widgets["application/vnd.jupyter.widget-state+json"]["state"]
+    for widget in widgets:
+        model = widget.data["application/vnd.jupyter.widget-view+json"]["model_id"]
+        frame = states[model]["state"]
+        assert states[frame["layout"].removeprefix("IPY_MODEL_")]["state"]["width"] == "100%"
+        assert "aspect-ratio:" in frame["value"]
+        assert 'width: calc(100%' in frame["value"]
 
     output = tmp_path / "output" / "sumatra_slab2_mesh"
     assert (output / "section.png").read_bytes().startswith(b"\x89PNG")
