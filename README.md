@@ -3,17 +3,19 @@
 [embed_sumatra_slab2.py](meshing_scripts/embed_sumatra_slab2.py) tests
 UW3's native `add_conforming_sheet()` with the full Sumatra Slab2 surface.
 It builds a regional spherical mesh from 87°E, 16°S to 138°E, 31°N and
-1,000 km deep. UW3's `adapt()` refines around samples up to 40 km deep
-as a proxy for the trench.
+1,000 km deep. UW3 grades the mesh from 0.85 km target edges near the
+shallowest samples to 110 km in the far field. The original slab triangles
+are passed to UW3 unchanged.
 
-**Current result** — The 800-triangle test patch embeds successfully.
-With two local refinement levels the full sheet still reaches the domain
-wall during remeshing. Orange points in `04_refined.html` mark samples
-in boundary tetrahedra. The cutaway shows the input surface.
+**Current result.** The full background has 3,070,448 tetrahedra.
+Median tetrahedron edges measure 1.69 km near the shallowest samples and
+149 km in the far field. The 800-triangle test patch embeds successfully.
+For the full slab, UW3 stops after 20 cavity growth rounds at both
+`clearance=0.30` and `0.45`. The cutaway shows the input surface.
 
 ## Requirements
 
-- UW3 with 3D mesh adaptation, NumPy, SciPy and PyVista with Trame.
+- UW3 built from [feature/slab2-fault-surfaces](https://github.com/gthyagi/underworld3/tree/feature/slab2-fault-surfaces) with NumPy, SciPy and PyVista with Trame.
 - The [Sumatra depth grid](data/README.md), linked under `data/`.
 
 ## Run the Sumatra example

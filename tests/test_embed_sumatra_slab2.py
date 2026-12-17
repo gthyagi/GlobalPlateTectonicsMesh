@@ -38,8 +38,7 @@ def test_patch_embedding(tmp_path, monkeypatch):
     settings.source += """
 shell_depth = 175
 southwest, northeast = [99.5, -2.5], [101.5, -0.5]
-nx, ny, nz = 16, 16, 13
-levels = 1
+far_size = 10.0
 """
     NotebookClient(notebook, timeout=480).execute(cwd=str(tmp_path))
     # Each plotting cell should return an interactive view to the kernel.
@@ -132,7 +131,22 @@ def test_full_regional_refinement(tmp_path):
     grid = pv.read(output / "refined.vtu")
     assert grid.cell_quality("scaled_jacobian")["scaled_jacobian"].min() > 0
     depths = 6371 * (1 - np.linalg.norm(slab.points, axis=1))
-    distances, _ = cKDTree(slab.points[depths <= 40]).query(grid.cell_centers().points)
-    volumes = grid.compute_cell_sizes()["Volume"]
-    assert np.median(volumes[distances * 6371 < 50]) < np.median(volumes[distances * 6371 > 500])
+    directions = slab.points / np.linalg.norm(slab.points, axis=1)[:, None]
+    centres = grid.cell_centers().points
+    trench = cKDTree(directions[depths <= 6])
+    footprint = cKDTree(directions[depths < 128])
+    near = np.isfinite(trench.query(centres, distance_upper_bound=4/6371)[0])
+    far = np.isinf(footprint.query(centres, distance_upper_bound=500/6371)[0])
+    tetra = grid.cells_dict[pv.CellType.TETRA]
+    for mask, lower, upper in [(near, 0.5, 2.5), (far, 60, 220)]:
+        assert mask.any()
+        vertices = grid.points[tetra[mask]]
+        lengths = [np.linalg.norm(vertices[:, i] - vertices[:, j], axis=1)
+                   for i, j in combinations(range(4), 2)]
+        assert lower < 6371 * np.median(lengths) < upper
+
+    containing = grid.find_containing_cell(slab.points)
+    skin = grid.extract_surface(algorithm="dataset_surface")
+    assert np.all(containing >= 0)
+    assert not np.isin(containing, skin.cell_data["vtkOriginalCellIds"]).any()
     assert not (output / "embedded.h5").exists()

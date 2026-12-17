@@ -25,8 +25,7 @@ output.mkdir(parents=True, exist_ok=True)
 R = 6371.0  # Earth radius in km
 shell_depth = 1000.0
 southwest, northeast = [87, -16], [138, 31]
-nx, ny, nz = 13, 12, 3
-levels = 2  # Local refinement levels after the initial uniform refinement
+far_size = 110.0  # Target edge length in km away from the slab
 
 # %% Local axes and shared PyVista settings
 # East, north and up at the section centre orient the camera and section planes.
@@ -132,29 +131,7 @@ with view("01_sumatra") as plot:
     add_depth(plot, pv.PolyData(points), point_size=3)
 
 # %% [markdown]
-# ## 2. Build the regional background
-#
-# UW3 provides the curved regional shell. The orange points show the footprint
-# of the slab projected onto the outer sphere, before depth is applied.
-
-# %%
-inner = 1 - shell_depth / R
-background = uw.meshing.RegionalSphericalBox(
-    SWcorner=southwest, NEcorner=northeast,
-    radiusOuter=1.0, radiusInner=inner,
-    numElementsLon=nx, numElementsLat=ny, numElementsDepth=nz,
-    simplex=True, refinement=1,
-    filename=str(output / "background.msh"),
-)
-upper = vis.labelled_facets_to_pv_mesh(background, "Upper")
-directions = points / np.linalg.norm(points, axis=1)[:, None]
-
-with view("02_footprint") as plot:
-    plot.add_mesh(upper, **mesh_style)
-    plot.add_points(directions, color="#f06b37", point_size=3)
-
-# %% [markdown]
-# ## 3. Triangulate the full depth grid
+# ## 2. Triangulate the full depth grid
 #
 # Work in grid indices so a triangle cannot span a missing row or column.
 # Keep the measured 3D positions and supply this connectivity directly to UW3.
@@ -167,35 +144,66 @@ triangles = cells[(np.ptp(ij[cells], axis=1) <= 1).all(axis=1)]
 assert len(np.unique(triangles)) == len(points)
 surface = pv.PolyData.from_regular_faces(points, triangles)
 print(f"{surface.n_faces:,} triangles, {surface.n_open_edges:,} rim edges")
-with view("03_surface") as plot:
+with view("02_surface") as plot:
     add_depth(plot, surface, lighting=False)
 surface.save(output / "slab.vtk")
 
 # %% [markdown]
-# ## 4. Refine near the trench
+# ## 3. Grade the regional mesh near the trench
 #
-# Use the shallow part of Slab2 as a proxy for the trench. The target edge
-# length grows with distance from it. The level limit bounds refinement,
-# so inspect the actual mesh before attempting the full sheet.
+# Project shallow samples onto the upper sphere. Use smaller target lengths
+# where less rock separates the sheet from the surface. Extra size samples
+# between shallow nodes guide refinement without changing the fault triangles.
 
 # %%
-shallow = points[depth <= 40]
-if not len(shallow):
-    raise ValueError("The grid has no samples within 40 km of the surface.")
-trench = cKDTree(shallow)
+directions = points / np.linalg.norm(points, axis=1)[:, None]
+shallow = depth < 128
+tip = triangles[depth[triangles].min(axis=1) < 10]
+centres = directions[tip].mean(axis=1)
+centres /= np.linalg.norm(centres, axis=1)[:, None]
+targets = np.vstack([directions[shallow], centres])
 
+# Keep the extra samples in the finest three bands along the trench.
+target_depth = np.r_[depth[shallow], np.minimum(depth[tip].mean(axis=1), 10)]
+bands = np.searchsorted([4.5, 7, 10, 16, 26, 48, 90], target_depth)
+sizes = np.array([0.85, 1.1, 1.4, 2.5, 5, 9, 18, 32])[bands]
+sizes = np.minimum(sizes, far_size / 2)
 
-def trench_metric(centres):
-    distance, _ = trench.query(centres[:, :3])
-    target = 1.0 / R + 0.9 * distance
-    return 1.0 / target**2
+with view("03_targets") as plot:
+    plot.add_mesh(pv.PolyData(targets), scalars=sizes, cmap="viridis", point_size=3,
+                    scalar_bar_args={"title": "Target edge (km)", "color": "#213754"})
 
-
-refined = background.adapt(trench_metric, max_levels=levels, verbose=True)
+# %% Generate a graded spherical mesh with UW3. All lengths are in Earth radii.
+refined = uw.meshing.RegionalSphericalBox(
+    SWcorner=southwest, NEcorner=northeast, radiusOuter=1.0,
+    radiusInner=1 - shell_depth / R, simplex=True, cellSize=far_size / R,
+    refinement_points=targets, refinement_sizes=sizes / R, grading=0.30,
+    filename=str(output / "background.msh"),
+)
 refined.vtk(str(output / "refined.vtu"))
 grid = pv.read(output / "refined.vtu")
-start, stop = background.dm.getHeightStratum(0)
-print(f"Regional mesh refined from {stop-start:,} to {grid.n_cells:,} tetrahedra")
+print(f"{grid.n_cells:,} tetrahedra before embedding")
+
+# %% [markdown]
+# ## 4. Check resolution and clearance
+#
+# Measure actual mesh edges near the trench and far away. Orange points flag
+# samples in tetrahedra touching the boundary. UW3 also needs room around
+# the sheet to remesh its neighbours.
+
+# %%
+centroids = grid.cell_centers().points
+trench = cKDTree(directions[depth <= max(6, depth.min())])
+footprint = cKDTree(directions[shallow])
+near = np.isfinite(trench.query(centroids, distance_upper_bound=4/R)[0])
+far = np.isinf(footprint.query(centroids, distance_upper_bound=500/R)[0])
+for label, mask in [("Trench", near), ("Far field", far)]:
+    if mask.any():
+        corners = grid.points[grid.cells_dict[pv.CellType.TETRA][mask]]
+        lengths = [np.linalg.norm(corners[:, i] - corners[:, j], axis=1) * R
+                   for i in range(4) for j in range(i)]
+        print(f"{label} median edge length: {np.median(lengths):.2f} km")
+
 # A point can lie inside the region but still share a tetrahedron with a wall.
 containing = grid.find_containing_cell(points)
 assert np.all(containing >= 0), "Some Slab2 samples lie outside the regional mesh"
@@ -222,8 +230,9 @@ with view("05_cutaway") as plot:
 # UW3 raises an error. The saved slab and refined background are inputs only.
 
 # %%
+# Remove vertices within 0.3 local cell diameters of the sheet.
 mesh = None  # Discard a previous notebook result if this attempt fails.
-mesh = refined.add_conforming_sheet(points, triangles, name="Slab", verbose=True)
+mesh = refined.add_conforming_sheet(points, triangles, name="Slab", clearance=0.3, verbose=True)
 
 # %% [markdown]
 # ## 6. Check the embedded interface
