@@ -7,11 +7,10 @@ It builds a regional spherical mesh from 87°E, 16°S to 138°E, 31°N and
 shallowest samples to 110 km in the far field. The original slab triangles
 are passed to UW3 unchanged.
 
-**Current result.** The full background has 3,070,448 tetrahedra.
-Median tetrahedron edges measure 1.69 km near the shallowest samples and
-149 km in the far field. The 800-triangle test patch embeds successfully.
-For the full slab, UW3 stops after 20 cavity growth rounds at both
-`clearance=0.30` and `0.45`. The cutaway shows the input surface.
+**Full Sumatra mesh.** At `clearance=0.30`, UW3 closes the cavity on check 17
+and embeds all 228,367 triangles as the internal `Slab` surface.
+The mesh grows from 3,070,448 to 4,571,108 tetrahedra. All scaled Jacobians
+are positive, but five are below 0.0001. Review these cells before solving.
 
 ## Requirements
 
@@ -41,7 +40,6 @@ Coordinates are in Earth radii (6,371 km).
 
 With both input files saved, run `python meshing_scripts/diagnose_sumatra_cavity.py`
 in the same environment (Python 3.12). This serial diagnostic uses private UW3
-functions and writes PyVista views and CSV traces to `output/sumatra_cavity/`.
-Continuing the stock repair passes on checks 23 and 21 at clearances 0.30
-and 0.45. An experimental [smaller-sector repair](https://doi.org/10.1080/19942060.2016.1174888)
-passes on checks 15 and 16. Neither test refills the cavity.
+functions and writes PyVista views and CSV traces to
+`output/sumatra_cavity/native/`. It records the last repair at each
+clearance and stops before the volume refill.

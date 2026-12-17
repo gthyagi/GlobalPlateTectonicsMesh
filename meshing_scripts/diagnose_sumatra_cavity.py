@@ -12,7 +12,7 @@ root = Path.cwd()
 if root.name == "meshing_scripts":
     root = root.parent
 source = root / "output/sumatra_slab2_mesh"
-out = root / "output/sumatra_cavity"
+out = root / "output/sumatra_cavity/native"
 out.mkdir(parents=True, exist_ok=True)
 R = 6371.0
 
@@ -32,42 +32,14 @@ wall = ps._true_wall_vertex_mask(dm, len(xyz))
 h, _ = ps._vertex_h_3d(dm, cells, len(xyz))
 
 
-# %% Test the smaller-sector strategy in Fig. 5 of doi:10.1080/19942060.2016.1174888.
-# Kept tetrahedra around an edge form separate groups joined through faces.
-# For six incident shell faces, extend the rule by retaining the largest group.
-def smaller_sectors(edges, drop, grow):
-    grow.fill(False)
-    v0, _ = dm.getDepthStratum(0)
-    c0, c1 = dm.getHeightStratum(0)
-    for a, b in edges:
-        star = dm.getTransitiveClosure(v0 + a, useCone=False)[0]
-        incident = star[(star >= c0) & (star < c1)] - c0
-        ring = incident[(cells[incident] == b).any(axis=1)]
-        remaining = set(ring[~drop[ring]])
-        groups = []
-        while remaining:
-            group = [remaining.pop()]
-            for cell in group:
-                opposite = set(cells[cell]) - {a, b}
-                neighbours = {i for i in remaining if opposite.intersection(cells[i])}
-                group.extend(sorted(neighbours))
-                remaining -= neighbours
-            groups.append(group)
-        assert len(groups) >= 2
-        largest = max(groups, key=len)
-        for group in groups:
-            if group is not largest:
-                grow[group] = True
-
-
-# %% Observe UW3's decisions without changing the mesher or its iteration limit.
-def diagnose(clearance, initial=None):
+# %% Observe UW3 without changing its repair decisions.
+def diagnose(clearance):
     close = ps._closed_shell_3d
     lines, start = inspect.getsourcelines(close)
     # Both growth paths reach the held-cell check. Success exits just before it.
     growth = start + next(i for i, s in enumerate(lines) if "if (grow & held)" in s)
     finish = start + next(i for i, s in enumerate(lines) if "if not grow.any()" in s)
-    history, defects, patches = [], [], {}
+    history, defects = [], []
     state = {}
     mon = sys.monitoring
     tool = next(i for i in range(5, -1, -1) if mon.get_tool(i) is None)
@@ -85,14 +57,8 @@ def diagnose(clearance, initial=None):
         grow, drop = local["grow"], local["drop"]
         if line == finish and grow.any():
             return
-        state.update(drop=drop, victim=local["victim"])
         step = len(history) + 1
         edges = local["bad"]
-        if step == 1:
-            state["initial"] = (drop.copy(), local["victim"])
-        if initial is not None and edges:
-            # Only the experimental replay changes the proposed growth mask.
-            smaller_sectors(edges, drop, grow)
         pins = state.pop("pins", [])
         added = np.count_nonzero(grow & ~drop)
         history.append((step, drop.sum(), added, len(edges), len(pins), state.pop("enclosed", 0)))
@@ -101,10 +67,10 @@ def diagnose(clearance, initial=None):
             defects.append((step, a, b, local["edge_count"][a, b]))
         for a in pins:
             defects.append((step, a, a, 0))
-        if step >= 20 and (pins or edges):
+        if pins or edges:
             ids = pins or np.unique(edges)
             faces = local["triples"]
-            patches[step] = faces[np.isin(faces, ids).any(axis=1)]
+            state["last_patch"] = faces[np.isin(faces, ids).any(axis=1)]
 
     mon.use_tool_id(tool, "Sumatra shell trace")
     try:
@@ -113,20 +79,8 @@ def diagnose(clearance, initial=None):
         mon.set_local_events(tool, close.__code__, mon.events.LINE)
         for helper in (ps._pinched_shell_vertices, ps._enclosed_kept_cells):
             mon.set_local_events(tool, helper.__code__, mon.events.PY_RETURN)
-        for attempt in range(5):
-            try:
-                if attempt == 0 and initial is not None:
-                    close(dm, xyz, cells, initial[0].copy(), initial[1], set(), shared, "sheet")
-                elif attempt == 0:
-                    ps._carve_cavity_3d(dm, xyz, cells, slab.points, slab.regular_faces,
-                                        clearance, set(), h, wall, shared)
-                else:
-                    # UW3 updates drop in place. Resume only the shell check in memory.
-                    close(dm, xyz, cells, state["drop"], state["victim"], set(), shared, "sheet")
-                break
-            except RuntimeError as exc:
-                if "20 growth rounds" not in str(exc) or attempt == 4:
-                    raise
+        ps._carve_cavity_3d(dm, xyz, cells, slab.points, slab.regular_faces,
+                            clearance, set(), h, wall, shared)
     finally:
         mon.set_local_events(tool, close.__code__, 0)
         for helper in (ps._pinched_shell_vertices, ps._enclosed_kept_cells):
@@ -136,8 +90,6 @@ def diagnose(clearance, initial=None):
         mon.free_tool_id(tool)
 
     tag = f"{clearance:.2f}"
-    if initial is not None:
-        tag += "_smaller"
     np.savetxt(out / f"rounds_{tag}.csv", history, fmt="%d", delimiter=",",
                header="round,cavity_tets,added_tets,bad_edges,pinches,enclosed_tets", comments="")
     records = np.array(defects, dtype=int).reshape(-1, 4)
@@ -148,17 +100,11 @@ def diagnose(clearance, initial=None):
     np.savetxt(out / f"contacts_{tag}.csv", np.c_[records, lon, lat, R * (1 - radius)],
                fmt=["%d"] * 4 + ["%.6f"] * 3, delimiter=",", comments="",
                header="round,vertex_a,vertex_b,edge_faces,lon_deg,lat_deg,depth_km")
-    return (records, positions, patches), state["initial"]
+    return records, positions, state.get("last_patch")
 
 
 # %% Run both clearances independently. No tetrahedra are remeshed or saved.
-runs = {}
-for c in (0.30, 0.45):
-    runs[c], initial = diagnose(c)
-    print("Smaller sectors")
-    diagnose(c, initial)
-    del initial
-
+runs = {c: diagnose(c) for c in (0.30, 0.45)}
 
 # %% Save rotatable scenes and matching static previews.
 ink = "#19354c"
@@ -185,39 +131,37 @@ def orient(plot, centre, direction, scale):
 # %% Compare early and late contacts on the original slab. North is up.
 plot = pv.Plotter(off_screen=True, window_size=(1300, 1050))
 plot.add_mesh(slab, color="#aec6d6", opacity=0.55, lighting=False)
-records, positions, patches = runs[0.30]
-early = records[:, 0] < 20
-plot.add_points(positions[early], color=blue, point_size=5, render_points_as_spheres=True)
+records, positions, _ = runs[0.30]
+if len(positions):
+    plot.add_points(positions, color=blue, point_size=5, render_points_as_spheres=True)
 plot.add_text("Sumatra Slab2   /   Cavity contacts", position=(32, 972), font_size=21, color=ink)
-plot.add_text("0.30    /    Rounds 1-19", position=(730, 884), font_size=16, color=blue)
+plot.add_text("0.30    /    All contacts", position=(608, 884), font_size=13, color=blue)
 direction = slab.points.mean(axis=0)
 direction /= np.linalg.norm(direction)
 orient(plot, np.array(slab.center), direction, 0.39)
 for c, color, y in [(0.30, red, 823), (0.45, "#7126af", 762)]:
     events, points, _ = runs[c]
-    late = points[events[:, 0] >= 20]
-    if len(late):
-        plot.add_points(late, color=color, point_size=22, render_points_as_spheres=True)
+    if len(events):
         last = events[:, 0].max()
-        label = "Round 20" if last == 20 else f"Rounds 20-{last}"
-        plot.add_text(f"{c:.2f}    /    {label}", position=(730, y), font_size=16, color=color)
+        late = points[events[:, 0] == last]
+        plot.add_points(late, color=color, point_size=22, render_points_as_spheres=True)
+        label = f"Final repair {last}"
         centre = late.mean(axis=0)
         lon = np.degrees(np.arctan2(centre[1], centre[0]))
         lat = np.degrees(np.arcsin(centre[2] / np.linalg.norm(centre)))
-        east = np.cross([0, 0, 1], direction)
-        plot.add_point_labels(np.array([centre + 0.042 * east]), [f"{lon:.1f} E   {lat:.1f} N"], text_color=color,
-                              font_size=29, margin=16, shape=None, show_points=False,
-                              always_visible=True)
+        place = f"{abs(lon):.1f} {'E' if lon >= 0 else 'W'}   {abs(lat):.1f} {'N' if lat >= 0 else 'S'}"
+        plot.add_text(f"{c:.2f}   /   {label}   /   {place}", position=(608, y),
+                      font_size=13, color=color)
 export(plot, "overview")
 
-# %% Show just the shell triangles at each round-20 contact.
+# %% Show just the shell triangles at the last repair.
 # A pinch joins separate fans at a point. A bad edge joins four faces along a line.
 def detail(clearance, index):
-    events, positions, patches = runs[clearance]
-    event = np.flatnonzero(events[:, 0] == 20)[index]
+    events, positions, faces = runs[clearance]
+    step = events[:, 0].max()
+    event = np.flatnonzero(events[:, 0] == step)[index]
     _, a, b, count = events[event]
     centre = positions[event]
-    faces = patches[20]
     faces = faces[(faces == a).any(axis=1) & (faces == b).any(axis=1)]
     ids, local = np.unique(faces.ravel(), return_inverse=True)
     points = (xyz[ids] - centre) * R
@@ -252,14 +196,16 @@ def detail(clearance, index):
     lon = np.degrees(np.arctan2(centre[1], centre[0]))
     lat = np.degrees(np.arcsin(centre[2] / np.linalg.norm(centre)))
     depth = R * (1 - np.linalg.norm(centre))
-    plot.add_text(f"{title}   /   Round 20   /   Clearance {clearance:.2f}",
+    plot.add_text(f"{title}   /   Round {step}   /   Clearance {clearance:.2f}",
                   color=ink, font_size=18)
-    plot.add_text(f"{lon:.3f} E     {lat:.3f} N     {depth:.1f} km deep",
+    plot.add_text(f"Longitude {lon:.3f}     Latitude {lat:.3f}     {depth:.1f} km deep",
                   position="lower_left", color=ink, font_size=15)
     orient(plot, np.zeros(3), view, 1.18 * scale)
     export(plot, f"contact_{clearance:.2f}_{index + 1}")
 
 
 for clearance, (events, _, _) in runs.items():
-    for index in range(np.count_nonzero(events[:, 0] == 20)):
+    if not len(events):
+        continue
+    for index in range(np.count_nonzero(events[:, 0] == events[:, 0].max())):
         detail(clearance, index)
