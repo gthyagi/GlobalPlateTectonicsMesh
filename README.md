@@ -38,7 +38,7 @@ these objects directly in memory.
 Each stage includes a PyVista view. Drag to rotate, shift-drag to pan and
 scroll to zoom. The script uses the Trame HTML exporter in `amr-dev`.
 If your viewer blocks interactive frames, set `backend = "static"` in the
-settings cell and rerun. Open any HTML file in `sumatra_slab2_mesh/`
+settings cell and rerun. Open any HTML file in `output/sumatra_slab2_mesh/`
 in a browser for independent interaction.
 
 | View | What to inspect |
@@ -67,7 +67,8 @@ gaps and proximity to the domain boundary.
 
 ## Outputs and validation
 
-Rerunning replaces files in `sumatra_slab2_mesh/`.
+Each workflow has its own directory under `output/`.
+Rerunning the Sumatra script replaces files in `output/sumatra_slab2_mesh/`.
 
 | File | Contents |
 | --- | --- |
