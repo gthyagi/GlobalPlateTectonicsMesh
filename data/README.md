@@ -27,9 +27,11 @@ data/PlateTectonicsTools/Slab2_AComprehe/Slab2Distribute_Mar2018/Slab2_TXT/sum_s
 ```
 
 The XYZ columns are longitude and latitude in degrees and signed depth
-in kilometres, negative below the surface. The script keeps all 115,512
-finite samples at 0.05° spacing, spanning 91.55–133.10°E and 11.45°S–26.70°N.
-Depths range from 3.15 to 673.28 km.
+in kilometres, negative below the surface. The source has 115,512 finite samples at 0.05°.
+For tests, the script selects every fifth longitude and latitude at exact
+quarter degrees. The 4,601 retained samples preserve their original depths
+(3.21–664.42 km). The coarser grid changes the rim and omits some depth extrema.
+Set `spacing = 0.05` to use the full grid (3.15–673.28 km).
 
 Only triangles within one grid cell are passed to UW3. The
 finite grid defines the edge. The rounded clip polygon would exclude 55

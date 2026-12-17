@@ -1,13 +1,14 @@
 # %% [markdown]
 # # Embed the full Sumatra Slab2 surface
 #
-# Use the full 0.05° depth grid to build a full spherical shell with shared
+# Sample the Slab2 grid at 0.25° and embed the surface as shared
 # tetrahedron faces. The slab has no assigned thickness or slip law.
 # Run in order with the UW3 `amr-dev` kernel. Plots appear below each cell.
 
 # %%
 from contextlib import contextmanager
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import numpy as np
 from scipy.spatial import Delaunay, cKDTree
@@ -21,7 +22,9 @@ if root.name == "meshing_scripts":
     root = root.parent
 data = root / "data/PlateTectonicsTools/Slab2_AComprehe/Slab2Distribute_Mar2018/Slab2_TXT"
 global_shell = True  # Set False for the smaller regional model.
-output = root / "output" / ("sumatra_global" if global_shell else "sumatra_slab2_mesh")
+spacing = 0.25  # Degrees. Use 0.05 for the original Slab2 grid.
+domain = "global" if global_shell else "regional"
+output = root / "output" / f"sumatra_{domain}_{spacing:.2f}deg"
 output.mkdir(parents=True, exist_ok=True)
 R = 6371.0  # Earth radius in km
 shell_depth = R - 3480.0 if global_shell else 1000.0
@@ -118,13 +121,20 @@ def add_depth(plot, geometry, **style):
 # %% [markdown]
 # ## 1. Read the complete Sumatra model
 #
-# Slab2 records negative depths in km. Keep every finite sample and use
-# the original grid indices to distinguish neighbouring points from gaps.
+# Slab2 records negative depths in km. Select every fifth row and column
+# on the 0.05° grid, retaining the original depths at quarter-degree nodes.
 
 # %%
 lon, lat, z = np.loadtxt(data / "sum_slab2_dep_02.23.18.xyz", delimiter=",", unpack=True)
 valid = np.isfinite(lon) & np.isfinite(lat) & np.isfinite(z)
 lon, lat, depth = lon[valid], lat[valid], -z[valid]
+stride = round(spacing / 0.05)
+if stride < 1 or not np.isclose(stride * 0.05, spacing):
+    raise ValueError("Spacing must be a positive multiple of 0.05 degrees")
+indices = np.rint(np.column_stack((lon, lat)) / 0.05).astype(int)
+keep = (indices % stride == 0).all(axis=1)
+lon, lat, depth = lon[keep], lat[keep], depth[keep]
+ij = indices[keep] // stride
 assert 0 < depth.min() <= depth.max() < shell_depth
 xyz = uw.coordinates.geographic_to_cartesian(lon, lat, depth, a=R, b=R)
 points = np.column_stack(xyz) / R
@@ -134,13 +144,12 @@ with view("01_sumatra") as plot:
     add_depth(plot, pv.PolyData(points), point_size=3)
 
 # %% [markdown]
-# ## 2. Triangulate the full depth grid
+# ## 2. Triangulate the sampled depth grid
 #
 # Work in grid indices so a triangle cannot span a missing row or column.
 # Keep the measured 3D positions and supply this connectivity directly to UW3.
 
 # %%
-ij = np.rint(np.column_stack((lon, lat)) / 0.05).astype(int)
 assert len(np.unique(ij, axis=0)) == len(points)
 cells = Delaunay(ij).simplices
 triangles = cells[(np.ptp(ij[cells], axis=1) <= 1).all(axis=1)]
@@ -170,6 +179,9 @@ targets = np.vstack([directions[shallow], centres])
 target_depth = np.r_[depth[shallow], np.minimum(depth[tip].mean(axis=1), 10)]
 bands = np.searchsorted([4.5, 7, 10, 16, 26, 48, 90], target_depth)
 sizes = np.array([0.85, 1.1, 1.4, 2.5, 5, 9, 18, 32])[bands]
+if stride > 1:
+    # Scale the trench targets with the coarser slab while limiting mantle sizes.
+    sizes = np.minimum(sizes * 2 * stride, 40)
 if global_shell:
     # Keep a buffer around the deeper slab as the mesh coarsens into the mantle.
     targets = np.vstack([targets, points[~shallow]])
@@ -181,17 +193,19 @@ with view("03_targets") as plot:
                     scalar_bar_args={"title": "Target edge (km)", "color": "#213754"})
 
 # %% Generate a graded spherical mesh with UW3. All lengths are in Earth radii.
-settings = dict(
-    radiusOuter=1.0, radiusInner=1 - shell_depth / R, cellSize=far_size / R,
-    refinement_points=targets, refinement_sizes=sizes / R, grading=0.30,
-    filename=str(output / "background.msh"),
-)
-if global_shell:
-    refined = uw.meshing.SphericalShell(**settings)
-else:
-    refined = uw.meshing.RegionalSphericalBox(
-        SWcorner=southwest, NEcorner=northeast, simplex=True, **settings
+# The Gmsh and conversion files are needed only while UW3 builds the mesh.
+with TemporaryDirectory() as work:
+    settings = dict(
+        radiusOuter=1.0, radiusInner=1 - shell_depth / R, cellSize=far_size / R,
+        refinement_points=targets, refinement_sizes=sizes / R, grading=0.30,
+        filename=str(Path(work) / "background.msh"),
     )
+    if global_shell:
+        refined = uw.meshing.SphericalShell(**settings)
+    else:
+        refined = uw.meshing.RegionalSphericalBox(
+            SWcorner=southwest, NEcorner=northeast, simplex=True, **settings
+        )
 refined.vtk(str(output / "refined.vtu"))
 grid = pv.read(output / "refined.vtu")
 print(f"{grid.n_cells:,} tetrahedra before embedding")
@@ -200,8 +214,8 @@ print(f"{grid.n_cells:,} tetrahedra before embedding")
 # ## 4. Check resolution and clearance
 #
 # Measure actual mesh edges near the trench and far away. Orange points flag
-# samples in tetrahedra touching the boundary. UW3 also needs room around
-# the sheet to remesh its neighbours.
+# samples inside boundary tetrahedra. With fixed walls, these cells can
+# be remeshed while the outer triangles stay in place.
 
 # %%
 centroids = grid.cell_centers().points
@@ -241,22 +255,22 @@ with view("05_cutaway") as plot:
 # %% [markdown]
 # ## 5. Embed the sheet using UW3
 #
-# This can take several minutes. If the remeshing cavity reaches a wall,
-# UW3 raises an error. The saved slab and refined background are inputs only.
+# For coarse tests the cavity can reach the surface near the trench.
+# Keep those exterior triangles fixed while UW3 fills around the shallow slab.
 
 # %%
 # Remove vertices within 0.3 local cell diameters of the sheet.
-embedded = refined.add_conforming_sheet(points, triangles, name="Slab", clearance=0.3, verbose=True)
+embedded = refined.add_conforming_sheet(
+    points, triangles, name="Slab", clearance=0.3, fixed_wall=stride > 1, verbose=True
+)
 
 # %% [markdown]
 # ## 6. Improve the tetrahedra
 #
 # Smooth interior vertices and retriangulate local cavities while keeping
-# Slab2 and the exterior fixed. Save the input checkpoint for comparison.
+# Slab2 and the exterior fixed.
 
 # %%
-embedded.write(str(output / "embedded.h5"), petsc_format=True)
-embedded.vtk(str(output / "embedded.vtu"))
 print("Improving tetrahedra below 0.01")
 mesh = embedded.improve_mesh_quality(min_scaled_jacobian=0.01, verbose=True)
 

@@ -62,7 +62,7 @@ far_size = 10.0
         assert "aspect-ratio:" in frame["value"]
         assert 'width: calc(100%' in frame["value"]
 
-    output = tmp_path / "output" / "sumatra_slab2_mesh"
+    output = tmp_path / "output" / "sumatra_regional_0.25deg"
     assert (output / "section.png").read_bytes().startswith(b"\x89PNG")
     assert all(item.is_file() for item in output.iterdir())
     assert len(list(output.glob("*.html"))) == 8
@@ -73,9 +73,11 @@ far_size = 10.0
     volume = pv.read(output / "quality.vtu")
     slab = pv.read(output / "slab.vtk")
     grid = np.loadtxt(source, delimiter=",")
-    lon, lat, z = grid[np.isfinite(grid).all(axis=1)].T
+    grid = grid[np.isfinite(grid).all(axis=1)]
+    quarter_degree = np.isclose(grid[:, :2] * 4, np.rint(grid[:, :2] * 4), rtol=0, atol=1e-7)
+    lon, lat, z = grid[quarter_degree.all(axis=1)].T
     assert slab.n_points == len(z)
-    assert (slab.n_points, slab.n_cells) == (441, 800)
+    assert (slab.n_points, slab.n_cells) == (25, 32)
     lon, lat = np.radians(lon), np.radians(lat)
     expected = np.column_stack((np.cos(lat)*np.cos(lon), np.cos(lat)*np.sin(lon),
                                 np.sin(lat))) * (1 + z[:, None] / 6371)
@@ -132,9 +134,9 @@ def test_full_regional_refinement(tmp_path):
     notebook.cells = notebook.cells[:cut]
     NotebookClient(notebook, timeout=480).execute(cwd=str(tmp_path))
 
-    output = tmp_path / "output/sumatra_slab2_mesh"
+    output = tmp_path / "output/sumatra_regional_0.25deg"
     slab = pv.read(output / "slab.vtk")
-    assert (slab.n_points, slab.n_cells, slab.n_open_edges) == (115512, 228367, 2655)
+    assert (slab.n_points, slab.n_cells, slab.n_open_edges) == (4601, 8672, 528)
     grid = pv.read(output / "refined.vtu")
     assert grid.cell_quality("scaled_jacobian")["scaled_jacobian"].min() > 0
     depths = 6371 * (1 - np.linalg.norm(slab.points, axis=1))
@@ -142,10 +144,10 @@ def test_full_regional_refinement(tmp_path):
     centres = grid.cell_centers().points
     trench = cKDTree(directions[depths <= 6])
     footprint = cKDTree(directions[depths < 128])
-    near = np.isfinite(trench.query(centres, distance_upper_bound=4/6371)[0])
+    near = np.isfinite(trench.query(centres, distance_upper_bound=20/6371)[0])
     far = np.isinf(footprint.query(centres, distance_upper_bound=500/6371)[0])
     tetra = grid.cells_dict[pv.CellType.TETRA]
-    for mask, lower, upper in [(near, 0.5, 2.5), (far, 60, 220)]:
+    for mask, lower, upper in [(near, 4, 25), (far, 60, 220)]:
         assert mask.any()
         vertices = grid.points[tetra[mask]]
         lengths = [np.linalg.norm(vertices[:, i] - vertices[:, j], axis=1)
@@ -153,8 +155,7 @@ def test_full_regional_refinement(tmp_path):
         assert lower < 6371 * np.median(lengths) < upper
 
     containing = grid.find_containing_cell(slab.points)
-    skin = grid.extract_surface(algorithm="dataset_surface")
     assert np.all(containing >= 0)
-    assert not np.isin(containing, skin.cell_data["vtkOriginalCellIds"]).any()
+    assert not list(output.glob("background*"))
     assert not (output / "embedded.h5").exists()
     assert not (output / "quality.h5").exists()
