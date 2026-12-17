@@ -44,12 +44,20 @@ the cells. No rheology is assigned.
 In `output/sumatra_regional_0.25deg_ribbon_5km/`, open `ribbon.html` for the
 regional view or `section.html` for the orange zone and navy mid-surface.
 Use `mesh.h5` in UW3 or `mesh.vtu` and `weak_zone.vtu` in PyVista.
+
 Run `python meshing_scripts/embed_sumatra_slab2.py --repair-ribbon` on the saved
 mesh, or call `repair_ribbon()` after the setup and repair cells. UW3 smooths
 free vertices and tries local reconnections. The script checks labelled faces,
 thickness and volumes, then leaves the repaired files in `quality/` alongside
 the original files. Inspect `ScaledJacobian` before modelling. The 0.01 target
 is best effort.
+
+For a second pass, run `python meshing_scripts/embed_sumatra_slab2.py --subdivide-ribbon`
+or call `repair_ribbon(subdivide=True)`. The script reads `quality/mesh.h5` and calls
+UW3's `improve_ribbon_quality()` to reconnect adjacent prisms without moving
+vertices. Results go in `subdivision/`. Use the `Slab` face label to
+identify the interface. Some new tetrahedra have four vertices on the curved
+sheet, so vertex membership alone is ambiguous.
 
 ### Small patch
 

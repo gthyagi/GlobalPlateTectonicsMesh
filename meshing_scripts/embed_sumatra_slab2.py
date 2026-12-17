@@ -254,17 +254,29 @@ def slab_normals(points, triangles):
 
 
 # %% Improve an existing regional ribbon without overwriting the input mesh.
-def repair_ribbon():
-    """Smooth free vertices and reconnect local cavities with UW3."""
+def repair_ribbon(*, subdivide=False):
+    """Repair the full mesh first, then optionally retriangulate only the ribbon."""
     from underworld3.utilities._plex_topology import closure_points
 
     source = root / "output" / f"sumatra_regional_{spacing:.2f}deg_ribbon_5km"
-    folder = source / "quality"
-    original = uw.discretisation.Mesh(str(source / "mesh.h5"), simplex=True)
+    baseline = source / "quality" if subdivide else source
+    folder = source / ("subdivision" if subdivide else "quality")
+    original = uw.discretisation.Mesh(str(baseline / "mesh.h5"), simplex=True)
     slab = pv.read(source / "slab.vtk")
-    before = pv.read(source / "mesh.vtu")
+    before = pv.read(baseline / "mesh.vtu")
     print(f"Before repair: {(before['ScaledJacobian'] < 0.01).sum():,} cells below 0.01")
-    repaired = original.improve_mesh_quality(min_scaled_jacobian=0.01, verbose=True)
+    if subdivide:
+        # Each accepted pass reduces the number of cells below the target.
+        repaired = original
+        while True:
+            child = repaired.improve_ribbon_quality("WeakZone", 72, min_scaled_jacobian=0.01)
+            if child is repaired:
+                break
+            repaired = child
+            print(f"Updated ribbon: {repaired.cells_labelled('WeakZone', 72).sum():,} cells")
+        np.testing.assert_array_equal(repaired.X.coords, original.X.coords)
+    else:
+        repaired = original.improve_mesh_quality(min_scaled_jacobian=0.01, verbose=True)
 
     # UW3 keeps the original vertex indices when adding interior points.
     # Compare the triangular faces under each label, including the ribbon skin.
@@ -296,8 +308,8 @@ def repair_ribbon():
     return repaired
 
 
-if __name__ == "__main__" and "--repair-ribbon" in sys.argv:
-    repair_ribbon()
+if __name__ == "__main__" and {"--repair-ribbon", "--subdivide-ribbon"}.intersection(sys.argv):
+    repair_ribbon(subdivide="--subdivide-ribbon" in sys.argv)
     raise SystemExit
 
 

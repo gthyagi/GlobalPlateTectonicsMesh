@@ -17,7 +17,8 @@ mesh cells and leave the Slab2 geometry unchanged.
 - [x] Test a 5 km unsplit ribbon on a complete Sumatra patch and visualise the weak-zone footprint and mesh in PyVista.
 - [x] Embed the full 0.25° Sumatra slab in the regional mesh and verify the 5 km thickness at all 4,601 nodes.
 - [x] Run UW3 quality repair on the 769 low-quality tetrahedra. Verify slab geometry, 5 km thickness, labels and volumes. The direct pass cleared 255 cells outside the ribbon.
-- [ ] Investigate the 514 remaining cells below 0.01 (473 inside the ribbon and 41 outside). All their vertices are fixed. Test alternative local subdivisions that preserve the labelled faces.
+- [x] Compare all six three-tetrahedron prism splits with joint subdivision of adjacent prisms. Joint subdivision reduced the ribbon count from 473 to 312 while preserving labelled faces and thickness.
+- [ ] Investigate the 353 cells still below 0.01 (312 inside, 41 outside). Test extra interior vertices while keeping the Slab2 and ribbon skin triangles fixed.
 - [ ] Once mesh quality is verified, assign rheology to `WeakZone` cells and compare the regional Stokes solution with an isotropic baseline.
 
 ## If explicit plate-interface slip becomes a priority

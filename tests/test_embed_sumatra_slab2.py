@@ -268,7 +268,7 @@ far_size = 10.0
 """
     end = next(i for i, cell in enumerate(notebook.cells) if 'info["n_slit_faces"]' in cell.source)
     notebook.cells = notebook.cells[:end+1]
-    notebook.cells[-1].source += "\nrepaired = repair_ribbon()"
+    notebook.cells[-1].source += "\nrepaired = repair_ribbon()\nsubdivided = repair_ribbon(subdivide=True)"
     NotebookClient(notebook, timeout=480).execute(cwd=str(tmp_path))
 
     folder = tmp_path / "output/sumatra_regional_0.25deg_ribbon_5km"
@@ -280,3 +280,16 @@ far_size = 10.0
     with h5py.File(folder / "quality/mesh.h5") as saved:
         assert saved["labels/Slab/41/indices"].size == 32
         assert saved["labels/WeakZone/72/indices"].size == repaired["WeakZone"].sum()
+
+    subdivided = pv.read(folder / "subdivision/mesh.vtu")
+    np.testing.assert_array_equal(subdivided.points, repaired.points)
+    assert subdivided["ScaledJacobian"].min() > 0
+
+    def exterior_cells(volume):
+        outside = ~volume["WeakZone"].astype(bool)
+        return np.sort(volume.cells_dict[pv.CellType.TETRA][outside], axis=1)
+
+    np.testing.assert_array_equal(exterior_cells(subdivided), exterior_cells(repaired))
+    with h5py.File(folder / "subdivision/mesh.h5") as saved:
+        assert saved["labels/Slab/41/indices"].size == 32
+        assert saved["labels/WeakZone/72/indices"].size == subdivided["WeakZone"].sum()
