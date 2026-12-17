@@ -1,48 +1,54 @@
 # Global Plate Tectonics Mesh
 
-A collection of open-source meshing tools for editing 2D and 3D meshes to conform with structural geological features of the subsurface in both cartesian and spherical coordinates. These meshes are designed for geoscientific numerical simulations to investigate subsurface properties such as pressure, temperature, density, and stress, etc. Insights from forward and inverse modeling support applications in groundwater flow analysis, seismicity along crustal faults, and resource exploration (e.g., minerals and hydrogen).
+Prepare Slab2 depth data as fault surfaces for Underworld3 (UW3). The first
+example uses a small patch of the Sumatra slab. It generates two independent
+objects in the same Earth-centred coordinate system.
 
+- `output/sumatra.vtk` is an open, triangulated UW3 `FaultSurface`.
+- `output/regional.msh` is a tetrahedral UW3 `RegionalSphericalBox`.
 
-## Demo
-![Description of the image](images/slab_200f.gif)
-Southeast Asian subduction zone slab.
+**The surface is not yet embedded in the mesh.** UW3's `BoxInternalPatch`
+requires a planar rim. The next step is to evaluate distances and normals
+on the regional mesh before testing refinement around a curved interface.
+A conforming mesh will require a separate check that labelled volume faces
+follow the slab.
 
----
+## Run with the existing UW3 environment
 
-## Features
-- **Reconstruct slabs** from the **Slab2.0** dataset.
-- **Reconstruct crust and lithosphere thickness** from:
-  - **Crust1.0**
-  - **Litho1.0**
-  - **Crustal age grid datasets**
-- **Adjust spherical top surfaces** to match elevation and bathymetry data.
-- **Reconstruct plate boundaries** from available datasets.
-- **Reconstruct crustal faults** from available datasets.
+Run these commands from the repository root. The `uw-python` launcher uses
+Pixi's existing `amr-dev` environment and adds this checkout's `src/` to the
+Python path. It does not install packages, rebuild UW3 or update the lockfile.
+It expects UW3 at `../uw3_git_gthyagi_latest/underworld3`. To use another
+checkout, export `UW3_ROOT` pointing to the directory containing its
+`pixi.toml`. Tested with UW3 commit `90be8a33` and Python 3.12.
 
----
+```sh
+./uw-python -m pytest -q
+./uw-python examples/03_regional_spherical_mesh.py
+```
 
-## TODO List 
+The tests and background mesh need no geological data. For the surface,
+use the [Slab2 XYZ file](data/README.md). The following path matches the
+existing sibling data checkout. Change it if your file is elsewhere.
 
-- [x] Implement coordinate transformation functions.
-- [ ] Determine the best approach to reconstruct slab geometries.
-- [ ] Integrate surface plate geometry with slab structures.
-- [ ] Develop a method to add plate boundaries to the mesh.
+```sh
+slab=../PlateTectonicsTools/Slab2_AComprehe/Slab2Distribute_Mar2018/Slab2_TXT/sum_slab2_dep_02.23.18.xyz
+./uw-python examples/01_read_slab2.py "$slab"
+./uw-python examples/02_create_fault_surface.py "$slab"
+```
 
----
+The March 2018 file yields 115,512 finite rows. The 99–100°E, 2–1°S
+window contains 441 points and produces 800 triangles. This deliberately
+small window has continuous coverage. Triangulating the whole cloud could
+bridge gaps or fill concave boundaries. Inspect the surface before using a
+different region. Rerunning the examples replaces the corresponding outputs.
 
-## Ideas & Future Enhancements
+## Repository layout
 
-### Slab Geometry Reconstruction
-- Convert slab geometry **point clouds** into **volumes**.
-- Create **top and bottom surfaces** from slab points, then merge them into a **volume**.
-- Develop methods to **control element sizes** inside this volume.
-- Implement **edge and surface labeling** for improved identification.
-
-### Surface Plate & Plate Boundary Integration
-- Integrate **surface plate geometry** with slab structures.
-- Improve plate boundary reconstruction techniques.
-
----
-
-## 🚀 Contributing
-Contributions and ideas are welcome! If you have suggestions or improvements, feel free to submit an issue or a pull request.
+- [src/gptmesh](src/gptmesh) contains the XYZ reader, coordinate conversion
+  and UW3 surface construction.
+- [examples](examples) contains the three runnable steps.
+- [tests](tests) uses synthetic data, including a VTK round trip.
+- [legacy](https://github.com/gthyagi/GlobalPlateTectonicsMesh/tree/legacy)
+  preserves the original experiments and volumetric workflows. Generated
+  files under `examples/output/` remain local and are separate from `output/`.
