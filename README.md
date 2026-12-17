@@ -43,6 +43,13 @@ It moves only interior vertices and saves `repaired.h5`, `repaired.vtu` and
 `repair_quality.csv` beside the original files. All five reach a scaled
 Jacobian of 0.0101. The new mesh minimum is 0.000132.
 
+## Improve the remaining cells below 0.01
+
+Run `python meshing_scripts/improve_sumatra_mesh.py` after the five-cell repair.
+It saves `improved.h5`, `improved.vtu` and `quality_1011.csv` in the same folder.
+Of 1,011 cells, 949 now exceed 0.01. The other 62 have all four vertices on
+the fixed slab. Open `slab_locked.html` to see their locations.
+
 ## Inspect the cavity
 
 With both input files saved, run `python meshing_scripts/diagnose_sumatra_cavity.py`
