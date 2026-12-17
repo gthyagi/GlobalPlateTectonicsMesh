@@ -15,3 +15,6 @@ examples/*.vtk
 /data/*
 !/data/README.md
 meshing_scripts/*.vtk
+
+# Local VS Code workspace settings
+/.vscode/

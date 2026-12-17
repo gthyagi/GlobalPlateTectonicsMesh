@@ -15,16 +15,31 @@ follow the slab.
 
 ## Run with the existing UW3 environment
 
-Run these commands from the repository root. The `uw-python` launcher uses
-Pixi's existing `amr-dev` environment. It leaves the installed packages,
-UW3 build and lockfile unchanged.
-It expects UW3 at `../uw3_git_gthyagi_latest/underworld3`. To use another
-checkout, export `UW3_ROOT` pointing to the directory containing its
-`pixi.toml`. Tested with UW3 commit `90be8a33` and Python 3.12.
+Open the repository root in VS Code on macOS and create a **new terminal**.
+The local default terminal profile `uw3_activate` starts the existing UW3
+Pixi environment. The prompt should show `(underworld3:amr-dev)`. Close
+older terminals if they still use a different environment.
+
+The local `.vscode/` settings and debug configuration are Git-ignored.
+On another checkout or outside VS Code, start the same environment from
+the repository root with the command below. Adjust the manifest path for
+your UW3 checkout. This assumes UW3 is already built in `amr-dev`.
 
 ```sh
-./uw-python -m pytest -q
-./uw-python meshing_scripts/03_regional_spherical_mesh.py
+pixi shell --as-is --manifest-path ../uw3_git_gthyagi_latest/underworld3/pixi.toml -e amr-dev
+```
+
+If VS Code remembers another interpreter, use **Python: Select Interpreter**
+and choose `.pixi/envs/amr-dev/bin/python` inside the UW3 checkout.
+The local **Run and Debug** configuration is also named `uw3_activate`.
+Use the terminal commands below for scripts that take a dataset path.
+
+Run the following in the activated terminal. Tested with UW3 commit
+`90be8a33` and Python 3.12.
+
+```sh
+python -m pytest -q
+python meshing_scripts/03_regional_spherical_mesh.py
 ```
 
 The tests and background mesh need no geological data. For the surface,
@@ -33,8 +48,8 @@ your existing PlateTectonicsTools directory, then run the commands below.
 
 ```sh
 slab=data/PlateTectonicsTools/Slab2_AComprehe/Slab2Distribute_Mar2018/Slab2_TXT/sum_slab2_dep_02.23.18.xyz
-./uw-python meshing_scripts/01_read_slab2.py "$slab"
-./uw-python meshing_scripts/02_create_fault_surface.py "$slab"
+python meshing_scripts/01_read_slab2.py "$slab"
+python meshing_scripts/02_create_fault_surface.py "$slab"
 ```
 
 The March 2018 file yields 115,512 finite rows. The 99–100°E, 2–1°S

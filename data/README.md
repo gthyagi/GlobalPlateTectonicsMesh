@@ -20,14 +20,15 @@ ln -s ../../PlateTectonicsTools data/PlateTectonicsTools
 
 ## Run the Sumatra scripts
 
-From the repository root, use the March 2018 USGS Slab2 distribution.
+From the repository root in the [activated UW3 terminal](../README.md#run-with-the-existing-uw3-environment),
+use the March 2018 USGS Slab2 distribution.
 
 ```sh
 root=data/PlateTectonicsTools
 slab2="$root/Slab2_AComprehe/Slab2Distribute_Mar2018"
 depth="$slab2/Slab2_TXT/sum_slab2_dep_02.23.18.xyz"
-./uw-python meshing_scripts/01_read_slab2.py "$depth"
-./uw-python meshing_scripts/02_create_fault_surface.py "$depth"
+python meshing_scripts/01_read_slab2.py "$depth"
+python meshing_scripts/02_create_fault_surface.py "$depth"
 ```
 
 The XYZ file has three comma-separated columns without a header. Longitude
