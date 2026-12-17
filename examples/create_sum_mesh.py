@@ -61,7 +61,8 @@ def remove_nan_rows(arr):
 # +
 # loading slab2 sum data
 slab2_dir = '/Users/tgol0006/PlateTectonicsTools/Slab2_AComprehe/Slab2Distribute_Mar2018/Slab2_TXT/'
-sum_dep_xyz = np.loadtxt(f'{slab2_dir}sum_slab2_dep_02.23.18.xyz', delimiter=',')
+# sum_dep_xyz = np.loadtxt(f'{slab2_dir}sum_slab2_dep_02.23.18.xyz', delimiter=',')
+sum_dep_xyz = np.loadtxt(f'{slab2_dir}ker_slab2_dep_02.24.18.xyz', delimiter=',')
 print(sum_dep_xyz)
 
 # Remove rows containing NaN values and convert depth to positive values
@@ -176,7 +177,8 @@ def create_interactive_plot(lon, lat, depth, edges, output_dir):
 # +
 # create interactive plot
 lon, lat, depth = sum_dep_arr[:,0], sum_dep_arr[:,1], sum_dep_arr[:,2]
-create_interactive_plot(lon, lat, depth, edges, output_dir)
+# create_interactive_plot(lon, lat, depth, edges, output_dir)
+create_interactive_plot(lon, lat, depth, ebp.stitch_boundary(edges)[0], output_dir)
 
 # Ensure the path is absolute
 file_path = (Path(output_dir) / 'sum_lonlatdep_bd_interactive_plot.html').resolve()
@@ -205,7 +207,7 @@ def get_boundary_points(boundary_edges):
 
 
 # get boundary points
-boundary_edges = sum_dep_arr[ebp.stitch_boundary(edges)]
+boundary_edges = sum_dep_arr[ebp.stitch_boundary(edges)[0]]
 boundary_points = get_boundary_points(boundary_edges)
 print(boundary_points)
 
