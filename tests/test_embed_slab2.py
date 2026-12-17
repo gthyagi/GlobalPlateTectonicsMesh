@@ -32,6 +32,12 @@ def test_slab_embedding(tmp_path):
 
     NotebookClient(notebook, timeout=180).execute(cwd=str(tmp_path))
     output = tmp_path / "output/slab2"
+    views = output / "views"
+    assert len(list(views.glob("*.html"))) == 8
+    for page in views.glob("*.html"):
+        assert "<html" in page.read_text().lower()
+        assert page.with_suffix(".png").read_bytes().startswith(b"\x89PNG")
+
     volume = pv.read(output / "embedded.vtu")
     slab = pv.read(output / "slab.vtk")
     assert (slab.n_points, slab.n_cells) == (441, 800)

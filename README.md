@@ -23,6 +23,25 @@ pixi shell --as-is --manifest-path ../uw3_git_gthyagi_latest/underworld3/pixi.to
 python -m jupyter lab meshing_scripts/embed_slab2.ipynb
 ```
 
+## Explore the mesh in 3D
+
+Each stage includes a PyVista view. Drag to rotate, shift-drag to pan and
+scroll to zoom. The notebook uses the Trame HTML exporter in `amr-dev`.
+If your viewer blocks interactive frames, set `interactive = False` in the
+first plotting cell and rerun. Open any HTML file in `output/slab2/views/`
+in a browser for independent interaction.
+
+| View | What to inspect |
+| --- | --- |
+| 01 Sumatra | Depth across the full slab and the location of the selected patch |
+| 02 Samples | The 441 depth samples before triangulation |
+| 03 Triangles | Connectivity and curvature of the input sheet |
+| 04 Background | The original spherical volume mesh |
+| 05 Cutaway | The input sheet in orange against the clipped tetrahedra |
+| 06 Labelled faces | The actual UW3 `Slab` faces and their free perimeter |
+| 07 Saved mesh | Two intersecting slices through the exported volume |
+| 08 Section | The intersection of the labelled sheet with the central section |
+
 ## What the mesh represents
 
 The notebook uses a 6,371 km sphere for both the geographical conversion
@@ -42,6 +61,8 @@ Rerunning replaces files in `output/slab2/`.
 
 | File | Contents |
 | --- | --- |
+| `views/` | Eight interactive HTML scenes with matching PNG previews |
+| `background.vtu` | Background mesh used for visualisation |
 | `background.msh` | Spherical mesh before embedding |
 | `embedded.h5` | PETSc mesh with the Slab label |
 | `embedded.vtu` | Tetrahedral volume for viewing |
