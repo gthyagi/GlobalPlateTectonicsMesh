@@ -9,12 +9,12 @@ are passed to UW3 unchanged.
 
 **Full Sumatra mesh.** At `clearance=0.30`, UW3 closes the cavity on check 17
 and embeds all 228,367 triangles as the internal `Slab` surface.
-The mesh grows from 3,070,448 to 4,571,108 tetrahedra. All scaled Jacobians
-are positive, but five are below 0.0001. Review these cells before solving.
+The mesh grows from 3,070,448 to 4,571,108 tetrahedra. Five cells in the
+initial export have scaled Jacobians below 0.0001.
 
 ## Requirements
 
-- UW3 built from [feature/slab2-fault-surfaces](https://github.com/gthyagi/underworld3/tree/feature/slab2-fault-surfaces) with NumPy, SciPy and PyVista with Trame.
+- UW3 built from [feature/slab2-fault-surfaces](https://github.com/gthyagi/underworld3/tree/feature/slab2-fault-surfaces) with NumPy, SciPy, h5py and PyVista with Trame.
 - The [Sumatra depth grid](data/README.md), linked under `data/`.
 
 ## Run the Sumatra example
@@ -35,6 +35,13 @@ The script saves the input surface (`slab.vtk`), refined background
 (`refined.vtu`) and plots in `output/sumatra_slab2_mesh/`. Only a successful
 cut produces an embedded mesh (`embedded.h5` and `embedded.vtu`).
 Coordinates are in Earth radii (6,371 km).
+
+## Repair the five lowest-quality cells
+
+After embedding, run `python meshing_scripts/repair_sumatra_mesh.py`.
+It moves only interior vertices and saves `repaired.h5`, `repaired.vtu` and
+`repair_quality.csv` beside the original files. All five reach a scaled
+Jacobian of 0.0101. The new mesh minimum is 0.000132.
 
 ## Inspect the cavity
 
