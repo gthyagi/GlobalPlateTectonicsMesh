@@ -10,8 +10,6 @@ __pycache__/
 build/
 dist/
 /output/
-examples/tetgen_1.6
-examples/*.vtk
 /data/*
 !/data/README.md
 meshing_scripts/*.vtk
