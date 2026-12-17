@@ -50,6 +50,14 @@ It saves `improved.h5`, `improved.vtu` and `quality_1011.csv` in the same folder
 Of 1,011 cells, 949 now exceed 0.01. The other 62 have all four vertices on
 the fixed slab. Open `slab_locked.html` to see their locations.
 
+## Retriangulate the last 62 cells
+
+After smoothing, run `python meshing_scripts/retriangulate_sumatra.py`
+or use a fresh UW3 kernel. UW3's `mesh.improve_mesh_quality()` changes
+local connectivity while keeping all existing vertices and labelled faces.
+The full run produced `quality.h5` and `quality.vtu` with 4,571,341 tetrahedra
+and a minimum scaled Jacobian of 0.0100153.
+
 ## Inspect the cavity
 
 With both input files saved, run `python meshing_scripts/diagnose_sumatra_cavity.py`
