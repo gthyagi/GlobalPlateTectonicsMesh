@@ -31,6 +31,7 @@ def test_slab_embedding(tmp_path):
 
     NotebookClient(notebook, timeout=180).execute(cwd=str(tmp_path))
     output = tmp_path / "output/slab2"
+    assert (output / "section.png").read_bytes().startswith(b"\x89PNG")
     views = output / "views"
     assert len(list(views.glob("*.html"))) == 8
     for page in views.glob("*.html"):

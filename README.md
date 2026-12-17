@@ -31,10 +31,14 @@ The installed UW3 must provide `Mesh.add_conforming_sheet`.
 
 ## Explore the mesh in 3D
 
+UW3 converts the volume meshes with `vis.mesh_to_pv_mesh` and extracts the
+embedded interface with `vis.labelled_facets_to_pv_mesh`. PyVista renders
+these objects directly in memory.
+
 Each stage includes a PyVista view. Drag to rotate, shift-drag to pan and
 scroll to zoom. The script uses the Trame HTML exporter in `amr-dev`.
-If your viewer blocks interactive frames, set `interactive = False` in the
-first plotting cell and rerun. Open any HTML file in `output/slab2/views/`
+If your viewer blocks interactive frames, set `backend = "static"` in the
+first code cell and rerun. Open any HTML file in `output/slab2/views/`
 in a browser for independent interaction.
 
 | View | What to inspect |
@@ -68,7 +72,7 @@ Rerunning replaces files in `output/slab2/`.
 | File | Contents |
 | --- | --- |
 | `views/` | Eight interactive HTML scenes with matching PNG previews |
-| `background.vtu` | Background mesh used for visualisation |
+| `background.vtu` | Background mesh for external viewers |
 | `background.msh` | Spherical mesh before embedding |
 | `embedded.h5` | PETSc mesh with the Slab label |
 | `embedded.vtu` | Tetrahedral volume for viewing |

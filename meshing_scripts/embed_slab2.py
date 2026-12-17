@@ -7,15 +7,12 @@
 
 # %%
 from contextlib import contextmanager
-from html import escape
 from pathlib import Path
 
-import matplotlib.pyplot as plt
 import numpy as np
 import pyvista as pv
 import underworld3 as uw
-from IPython import get_ipython
-from IPython.display import Image, display
+import underworld3.visualisation as vis
 
 root = Path.cwd()
 if root.name == "meshing_scripts":
@@ -24,7 +21,7 @@ data = root / "data/PlateTectonicsTools/Slab2_AComprehe/Slab2Distribute_Mar2018/
 output = root / "output/slab2"
 views = output / "views"
 views.mkdir(parents=True, exist_ok=True)
-interactive = True  # Set False for inline PNGs instead of interactive HTML.
+backend = "html"  # Use "static" for inline PNGs.
 R = 6371.0  # Earth radius in km
 
 # %% Local axes and shared PyVista settings
@@ -49,17 +46,10 @@ def view(name):
         plot.camera.zoom(1.18)
         plot.screenshot(path.with_suffix(".png"))
         plot.trame.export_html(path.with_suffix(".html"))
+        if plot.notebook:
+            plot.show(jupyter_backend=backend)
     finally:
         plot.close()
-
-    if get_ipython() is None:
-        return
-    if interactive:
-        page = escape(path.with_suffix(".html").read_text())
-        frame = f'<iframe title="{name}" width="100%" height="560" srcdoc="{page}"></iframe>'
-        display({"text/html": frame}, raw=True)
-    else:
-        display(Image(filename=str(path.with_suffix(".png"))))
 
 
 def add_depth(plot, geometry, limits=(20, 120), **style):
@@ -136,7 +126,7 @@ background = uw.meshing.RegionalSphericalBox(
     simplex=True, filename=str(output / "background.msh"),
 )
 background.vtk(str(output / "background.vtu"))
-base = pv.read(output / "background.vtu")
+base = vis.mesh_to_pv_mesh(background, jupyter_backend=backend)
 with view("04_background") as plot:
     plot.add_mesh(base, **mesh_style)
 
@@ -150,7 +140,7 @@ with view("04_background") as plot:
 # %%
 mesh = background.add_conforming_sheet(slab.points, slab.triangles, name="Slab")
 mesh.vtk(str(output / "embedded.vtu"))
-volume = pv.read(output / "embedded.vtu")
+volume = vis.mesh_to_pv_mesh(mesh, jupyter_backend=backend)
 
 with view("05_cutaway") as plot:
     plot.add_mesh(volume.clip(normal=north, origin=up, invert=False), **mesh_style)
@@ -173,13 +163,9 @@ assert all(dm.getSupportSize(int(face)) == 2 for face in faces)
 start, stop = dm.getHeightStratum(0)
 print(f"{stop - start:,} tetrahedra, {len(faces)} internal Slab faces")
 
-# %% Reconstruct the surface from the labelled PETSc faces.
-# The dark outline should follow the four sides of the patch, 20 edges per side.
-section = dm.getCoordinateSection()
-coordinates = dm.getCoordinatesLocal()
-corners = np.array([dm.getVecClosure(section, coordinates, int(face)) for face in faces])
-vertices, ids = np.unique(corners.reshape(-1, 3), axis=0, return_inverse=True)
-labelled = pv.PolyData.from_regular_faces(vertices, ids.reshape(-1, 3))
+# %% Inspect the UW3 interface and its 20 boundary edges per side.
+labelled = vis.labelled_facets_to_pv_mesh(mesh, "Slab")
+assert labelled.n_faces == len(faces)
 rim = labelled.extract_feature_edges(
     feature_edges=False, manifold_edges=False, non_manifold_edges=False
 )
@@ -218,21 +204,18 @@ with view("08_section") as plot:
     plot.add_mesh(trace, color="#c23216", line_width=6)
 
 # %% Compare the mesh with the original slab in kilometres.
-fig, ax = plt.subplots(figsize=(10, 7))
 original = surface.slice(normal=north, origin=up)
-for lines, colour, width in [(cross_section.extract_all_edges(), "#8b9eb0", 0.4),
-                             (original, "#b73319", 2.5)]:
-    edges = lines.lines.reshape(-1, 3)[:, 1:]
+plot = pv.Plotter(off_screen=True, window_size=(1100, 800))
+for lines, colour, width in [(cross_section.extract_all_edges(), "#8b9eb0", 1),
+                             (original, "#b73319", 4)]:
     distance = R * (lines.points @ east)
     depth_km = R * (1 - np.linalg.norm(lines.points, axis=1))
-    ax.plot(distance[edges].T, depth_km[edges].T, color=colour, lw=width)
+    lines.points = np.column_stack((distance, depth_km, np.zeros_like(distance)))
+    plot.add_mesh(lines, color=colour, line_width=width)
 
-ax.set(xlabel="Eastward distance from 100.5°E (km)", ylabel="Depth (km)",
-       title="Sumatra  |  Slab2 interface in the UW3 mesh", ylim=(175, 0))
-ax.set_aspect("equal")
-fig.tight_layout()
-fig.savefig(output / "section.png", dpi=150)
-if get_ipython() is None:
-    plt.close(fig)
-else:
-    plt.show()
+# Look along the section normal with increasing depth down the page.
+plot.view_vector((0, 0, -1), viewup=(0, -1, 0))
+plot.enable_parallel_projection()
+plot.show_bounds(xtitle="East (km)", ytitle="Depth (km)", show_zaxis=False,
+                 n_xlabels=5, n_ylabels=6, fmt="%.0f")
+plot.show(screenshot=output / "section.png", jupyter_backend="static" if plot.notebook else None)
