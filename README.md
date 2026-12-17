@@ -1,86 +1,57 @@
 # Global Plate Tectonics Mesh
 
-These scripts use Underworld3 (UW3) directly to create a Sumatra slab
-surface and a regional mesh. Both use Earth-centred Cartesian coordinates
-in units of Earth radii. There is no local Python package to install.
+[Embed a Slab2 surface in an Underworld3 mesh](meshing_scripts/embed_slab2.ipynb)
+is a single Jupyter notebook. It uses the Sumatra depth grid to construct
+a curved, open interface inside a regional tetrahedral mesh.
 
-- `output/sumatra.vtk` is an open, triangulated UW3 `FaultSurface`.
-- `output/regional.msh` is a tetrahedral UW3 `RegionalSphericalBox`.
+## Run the notebook
 
-**The surface is not yet embedded in the mesh.** UW3's `BoxInternalPatch`
-requires a planar rim. The next step is to evaluate distances and normals
-on the regional mesh before testing refinement around a curved interface.
-A conforming mesh will require a separate check that labelled volume faces
-follow the slab.
+1. [Link the USGS Slab2 data](data/README.md) from the repository root.
+2. Open the notebook in VS Code and select the Python kernel in the UW3
+   checkout at `.pixi/envs/amr-dev/bin/python`. The terminal profile
+   `uw3_activate` is local to this workspace. The notebook kernel is a
+   separate selection.
+3. Choose **Run All** in a fresh kernel. Run in serial from the repository
+   root or the notebook directory. The last cell plots a cross-section.
 
-## Run with the existing UW3 environment
-
-Open the repository root in VS Code on macOS and create a **new terminal**.
-The local default terminal profile `uw3_activate` starts the existing UW3
-Pixi environment. The prompt should show `(underworld3:amr-dev)`. Close
-older terminals if they still use a different environment.
-
-The local `.vscode/` settings and debug configuration are Git-ignored.
-On another checkout or outside VS Code, start the same environment from
-the repository root with the command below. Adjust the manifest path for
-your UW3 checkout. This assumes UW3 is already built in `amr-dev`.
+Tested with Python 3.12 and UW3 commit `90be8a33`. The installed UW3
+must provide `Mesh.add_conforming_sheet`. From another checkout you can
+launch Jupyter in an existing UW3 Pixi environment by adjusting this path.
 
 ```sh
 pixi shell --as-is --manifest-path ../uw3_git_gthyagi_latest/underworld3/pixi.toml -e amr-dev
+python -m jupyter lab meshing_scripts/embed_slab2.ipynb
 ```
 
-If VS Code remembers another interpreter, use **Python: Select Interpreter**
-and choose `.pixi/envs/amr-dev/bin/python` inside the UW3 checkout.
-The local **Run and Debug** configuration is also named `uw3_activate`.
-Use the terminal commands below for scripts that take a dataset path.
+## What the mesh represents
 
-Run the following in the activated terminal. Tested with UW3 commit
-`90be8a33` and Python 3.12.
+The notebook uses a 6,371 km sphere for both the geographical conversion
+and the background mesh. This keeps the depth convention explicit. For an
+ellipsoidal reference, change both the conversion and the mesh geometry.
 
-```sh
-python -m pytest -q
-python meshing_scripts/03_regional_spherical_mesh.py
-```
+The 1° × 1° patch has complete coverage. UW3 triangulates the 441 samples,
+then `background.add_conforming_sheet(...)` inserts the 800 triangles as
+internal faces labelled `Slab`. Each face has a tetrahedron on either side.
+The interface has no thickness. The nodes remain connected and no slip law
+is applied. Extending to the full slab requires respecting its outline,
+gaps and proximity to the domain boundary.
 
-The tests and background mesh need no geological data. For the surface,
-follow the [local data setup and dataset guide](data/README.md) to link
-your existing PlateTectonicsTools directory, then run the commands below.
+## Outputs and validation
 
-```sh
-slab=data/PlateTectonicsTools/Slab2_AComprehe/Slab2Distribute_Mar2018/Slab2_TXT/sum_slab2_dep_02.23.18.xyz
-python meshing_scripts/01_read_slab2.py "$slab"
-python meshing_scripts/02_create_fault_surface.py "$slab"
-```
+Rerunning replaces files in `output/slab2/`.
 
-The March 2018 file yields 115,512 finite rows. The 99–100°E, 2–1°S
-window contains 441 points and produces 800 triangles. This deliberately
-small window has continuous coverage. Triangulating the whole cloud could
-bridge gaps or fill concave boundaries. Inspect the surface before using a
-different region. Rerunning the scripts replaces the corresponding outputs.
+| File | Contents |
+| --- | --- |
+| `background.msh` | Spherical mesh before embedding |
+| `embedded.h5` | PETSc mesh with the Slab label |
+| `embedded.vtu` | Tetrahedral volume for viewing |
+| `slab.vtk` | Original triangulated interface |
+| `section.png` | Cross-section through the volume and interface |
 
-## How the scripts work
-
-1. [Read Slab2](meshing_scripts/01_read_slab2.py) reports the valid sample count
-   and depth range. The two data scripts share a small [NumPy reader](meshing_scripts/slab2_xyz.py)
-   for the Slab2 XYZ format.
-2. [Create the fault surface](meshing_scripts/02_create_fault_surface.py) passes
-   longitude, latitude and positive-down depth to
-   `uw.coordinates.geographic_to_cartesian`. Equal axes of 6,371 km select
-   a sphere. Dividing the returned Cartesian coordinates by 6,371 matches
-   the unit outer radius of the regional mesh. The script calls
-   `uw.meshing.FaultSurface.triangulate()` and saves the open surface as VTK.
-3. [Generate the background mesh](meshing_scripts/03_regional_spherical_mesh.py)
-   calls `uw.meshing.RegionalSphericalBox` with tetrahedral elements over
-   98–101°E, 3°S–0°, from the surface to 150 km depth.
-
-## Validation
-
-The [tests](tests/test_meshing_scripts.py) run the scripts in temporary directories.
-They check missing and malformed data, the Sumatra window, and the coordinates
-of the saved VTK surface using UW3's inverse conversion. They also use
-`meshio` to check the Gmsh file for positive tetrahedron volumes and the
-expected inner and outer radii.
+In the activated terminal, run `python -m pytest -q` to execute the notebook
+in a temporary directory. The test checks the saved label, tetrahedron
+orientation and connectivity of every slab triangle. It uses a synthetic
+patch when the local Slab2 file is unavailable.
 
 The [legacy branch](https://github.com/gthyagi/GlobalPlateTectonicsMesh/tree/legacy)
-preserves the original experiments and volumetric workflows. Generated
-files under `examples/output/` remain local and separate from `output/`.
+preserves the earlier volumetric experiments.

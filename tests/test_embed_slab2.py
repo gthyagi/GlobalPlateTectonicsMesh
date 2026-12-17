@@ -1,0 +1,52 @@
+"""Execute the notebook in isolation and verify the exported tetrahedral mesh."""
+
+from collections import Counter
+from itertools import combinations
+from pathlib import Path
+
+import h5py
+import nbformat
+from nbclient import NotebookClient
+import numpy as np
+import pyvista as pv
+from scipy.spatial import cKDTree
+
+ROOT = Path(__file__).resolve().parents[1]
+BOOK = ROOT / "meshing_scripts/embed_slab2.ipynb"
+DEPTH = Path("data/PlateTectonicsTools/Slab2_AComprehe/Slab2Distribute_Mar2018/"
+             "Slab2_TXT/sum_slab2_dep_02.23.18.xyz")
+
+
+def test_slab_embedding(tmp_path):
+    notebook = nbformat.read(BOOK, as_version=4)
+    nbformat.validate(notebook)
+    source = tmp_path / DEPTH
+    source.parent.mkdir(parents=True)
+    if (ROOT / DEPTH).exists():
+        source.symlink_to(ROOT / DEPTH)
+    else:
+        # A gently curved 21 by 21 patch for checkouts without the USGS data.
+        x, y = np.meshgrid(np.arange(21) / 20, np.arange(21) / 20)
+        grid = np.stack((100 + x, -2 + y, -55 - 35*x - 10*y**2), axis=-1)
+        np.savetxt(source, grid.reshape(-1, 3), delimiter=",")
+
+    NotebookClient(notebook, timeout=180).execute(cwd=str(tmp_path))
+    output = tmp_path / "output/slab2"
+    volume = pv.read(output / "embedded.vtu")
+    slab = pv.read(output / "slab.vtk")
+    assert (slab.n_points, slab.n_cells) == (441, 800)
+    with h5py.File(output / "embedded.h5") as saved:
+        label = next(iter(saved["labels/Slab"].values()))
+        assert label["indices"].size == slab.n_cells
+
+    tetra = volume.cells_dict[pv.CellType.TETRA]
+    vertices = volume.points[tetra]
+    assert np.all(np.linalg.det(vertices[:, 1:] - vertices[:, :1]) > 0)
+
+    # File formats may renumber vertices. Compare the actual triangle connectivity.
+    distance, ids = cKDTree(volume.points).query(slab.points)
+    assert distance.max() < 1e-12
+    assert len(np.unique(ids)) == slab.n_points
+    faces = Counter(face for cell in np.sort(tetra) for face in combinations(cell, 3))
+    triangles = ids[slab.faces.reshape(-1, 4)[:, 1:]]
+    assert all(faces[tuple(sorted(t))] == 2 for t in triangles)
