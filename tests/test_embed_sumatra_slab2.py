@@ -17,7 +17,9 @@ DEPTH = Path("data/PlateTectonicsTools/Slab2_AComprehe/Slab2Distribute_Mar2018/"
              "Slab2_TXT/sum_slab2_dep_02.23.18.xyz")
 
 
-def test_slab_embedding(tmp_path):
+def test_slab_embedding(tmp_path, monkeypatch):
+    # The test kernel must render without waiting for a window to close.
+    monkeypatch.setenv("PYVISTA_OFF_SCREEN", "true")
     notebook = jupytext.read(SCRIPT, fmt="py:percent")
     source = tmp_path / DEPTH
     source.parent.mkdir(parents=True)
