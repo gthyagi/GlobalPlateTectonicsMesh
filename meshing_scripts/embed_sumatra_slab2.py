@@ -3,6 +3,7 @@
 #
 # Sample the Slab2 grid at 0.25° and embed the surface as shared
 # tetrahedron faces. Set regional_ribbon=True for a 5 km unsplit weak zone.
+# Set adaptive_ribbon=True to refine the slab before creating the 5 km zone.
 # Neither representation assigns a material or slip law.
 # Run in order with the UW3 `amr-dev` kernel. Plots appear below each cell.
 
@@ -25,13 +26,16 @@ if root.name == "meshing_scripts":
 data = root / "data/PlateTectonicsTools/Slab2_AComprehe/Slab2Distribute_Mar2018/Slab2_TXT"
 global_shell = True  # Set False for the smaller regional model.
 spacing = 0.25  # Degrees. Use 0.05 for the original Slab2 grid.
-regional_ribbon = "--regional-ribbon" in sys.argv
+adaptive_ribbon = "--adaptive-ribbon" in sys.argv
+regional_ribbon = "--regional-ribbon" in sys.argv or adaptive_ribbon
 if regional_ribbon:
     global_shell = False
 domain = "global" if global_shell else "regional"
 output = root / "output" / f"sumatra_{domain}_{spacing:.2f}deg"
 if regional_ribbon:
     output = output.with_name(output.name + "_ribbon_5km")
+if adaptive_ribbon:
+    output = output / "adaptive"
 output.mkdir(parents=True, exist_ok=True)
 R = 6371.0  # Earth radius in km
 shell_depth = R - 3480.0 if global_shell else 1000.0
@@ -259,12 +263,15 @@ def repair_ribbon(*, subdivide=False, steiner=False):
     from underworld3.utilities._plex_topology import closure_points
 
     source = root / "output" / f"sumatra_regional_{spacing:.2f}deg_ribbon_5km"
+    if adaptive_ribbon:
+        source = source / "adaptive"
     baseline = source / "quality" if subdivide else source
     folder = source / ("subdivision" if subdivide else "quality")
     if steiner:
         baseline, folder = source / "subdivision", source / "steiner"
     original = uw.discretisation.Mesh(str(baseline / "mesh.h5"), simplex=True)
-    slab = pv.read(source / "slab.vtk")
+    slab = pv.read(source / ("refined_slab.vtk" if adaptive_ribbon else "slab.vtk"))
+    normals = slab["OffsetNormal"] if adaptive_ribbon else slab_normals(slab.points, slab.regular_faces)
     before = pv.read(baseline / "mesh.vtu")
     print(f"Before repair: {(before['ScaledJacobian'] < 0.01).sum():,} cells below 0.01")
     if subdivide or steiner:
@@ -306,8 +313,7 @@ def repair_ribbon(*, subdivide=False, steiner=False):
     folder.mkdir(exist_ok=True)
     centre_id = np.argmin(np.linalg.norm(slab.points / np.linalg.norm(
         slab.points, axis=1, keepdims=True) - up, axis=1))
-    result = save_ribbon(repaired, zone, folder, slab.points,
-                         slab_normals(slab.points, slab.regular_faces), slab.points[centre_id])
+    result = save_ribbon(repaired, zone, folder, slab.points, normals, slab.points[centre_id])
     old_zone = before.extract_cells(before["WeakZone"].astype(bool))
     np.testing.assert_allclose([result.volume, result.extract_cells(zone).volume],
                                [before.volume, old_zone.volume], rtol=1e-10, atol=0)
@@ -462,16 +468,37 @@ if regional_ribbon:
         refined, points, width=5/R, triangles=triangles, label="Slab",
         band_label="WeakZone", band_value=72, margin_rings=0, clearance=0.7,
         mid_level=False, split=False, verbose=True,
+        refine_to=0.01 if adaptive_ribbon else None,
     )
-    assert info["n_slit_faces"] == len(triangles)
+    sheet, faces = points, triangles
+    if adaptive_ribbon:
+        # Midpoints lie on the sampled surface. Parent IDs trace each new face
+        # to the input triangle. UW3 interpolates the original vertex normals.
+        sheet, faces = info["sheet_points"], info["sheet_triangles"]
+        normal = info["sheet_normals"]
+        np.testing.assert_array_equal(sheet[:len(points)], points)
+        refined_slab = pv.PolyData.from_regular_faces(sheet, faces)
+        refined_slab.cell_data["ParentFace"] = info["parent_faces"]
+        refined_slab.point_data["OffsetNormal"] = normal
+        refined_slab.save(output / "refined_slab.vtk")
+        print(f"Added {len(sheet) - len(points):,} points on the Slab2 surface")
+        with view("06_refinement") as plot:
+            plot.add_mesh(refined_slab, **mesh_style)
+            if len(sheet) > len(points):
+                plot.add_points(sheet[len(points):], color="#e05217", point_size=6)
+            plot.add_text("Sumatra  /  added surface nodes in orange", font_size=14, color="#19354c")
+    else:
+        normal = slab_normals(points, triangles)
+    assert info["n_slit_faces"] == len(faces)
     zone = mesh.cells_labelled("WeakZone", 72)
-    assert zone.sum() == 6 * len(triangles)
-    normal = slab_normals(points, triangles)
+    assert zone.sum() == 6 * len(faces)
     centre_point = points[np.argmin((lon - 100.5)**2 + (lat + 1.5)**2)]
-    volume = save_ribbon(mesh, zone, output, points, normal, centre_point)
+    volume = save_ribbon(mesh, zone, output, sheet, normal, centre_point)
+    if adaptive_ribbon:
+        assert volume["ScaledJacobian"][zone].min() >= 0.01
     np.testing.assert_allclose(volume.volume, grid.volume, rtol=1e-10, atol=0)
     print(f"{zone.sum():,} weak-zone cells, {info['n_slit_faces']:,} mid-surface faces")
-    if "--regional-ribbon" in sys.argv:
+    if {"--regional-ribbon", "--adaptive-ribbon"}.intersection(sys.argv):
         raise SystemExit
 
 # %% [markdown]

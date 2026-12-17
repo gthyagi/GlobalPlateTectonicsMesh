@@ -32,41 +32,41 @@ run the UW3 script here with `SUMATRA_MESH_DIR=output/sumatra_global_0.25deg`.
 
 ## 5 km weak zone
 
-Run `python meshing_scripts/embed_sumatra_slab2.py --regional-ribbon`.
-In VS Code, set `regional_ribbon = True` in the settings and run through
-**Full regional weak zone**. Restart the kernel after rebuilding UW3.
+For the full 0.25° regional model, run
 
-UW3's `place_fault_ribbon()` offsets the full 0.25° surface by ±2.5 km
-along vertex normals. The unsplit zone follows the sampled outline with no
-extra margin. `Slab` (41) labels the middle faces and `WeakZone` (72) labels
-the cells. No rheology is assigned.
+```sh
+python meshing_scripts/embed_sumatra_slab2.py --adaptive-ribbon
+python meshing_scripts/embed_sumatra_slab2.py --adaptive-ribbon --repair-ribbon
+```
 
-In `output/sumatra_regional_0.25deg_ribbon_5km/`, open `ribbon.html` for the
-regional view or `section.html` for the orange zone and navy mid-surface.
-Use `mesh.h5` in UW3 or `mesh.vtu` and `weak_zone.vtu` in PyVista.
+In VS Code, restart the UW3 kernel, set `adaptive_ribbon = True` and run through
+**Full regional weak zone**. Call `repair_ribbon()` for the optional second pass.
 
-Run `python meshing_scripts/embed_sumatra_slab2.py --repair-ribbon` on the saved
-mesh, or call `repair_ribbon()` after the setup and repair cells. UW3 smooths
-free vertices and tries local reconnections. The script checks labelled faces,
-thickness and volumes, then leaves the repaired files in `quality/` alongside
-the original files. Inspect `ScaledJacobian` before modelling. The 0.01 target
-is best effort.
+UW3's `place_fault_ribbon(refine_to=0.01)` splits shared edges where the
+predicted scaled Jacobian is too low. New nodes stay on the original triangles.
+The two layers extend ±2.5 km along unit normals. `Slab` (41) labels the
+mid-surface, `WeakZone` (72) the cells and `WeakZone_skin` (72) the outer faces.
+No rheology is assigned. Check the surrounding mesh separately.
 
-For a second pass, run `python meshing_scripts/embed_sumatra_slab2.py --subdivide-ribbon`
-or call `repair_ribbon(subdivide=True)`. The script reads `quality/mesh.h5` and calls
-UW3's `improve_ribbon_quality()` to reconnect adjacent prisms without moving
-vertices. Results go in `subdivision/`. Use the `Slab` face label to
-identify the interface. Some new tetrahedra have four vertices on the curved
-sheet, so vertex membership alone is ambiguous.
+In `output/sumatra_regional_0.25deg_ribbon_5km/adaptive/`, open
+`06_refinement.html` for the added nodes, `ribbon.html` for the regional view
+and `section.html` for a cross-section. Each triangle in `refined_slab.vtk`
+has a `ParentFace` index into `slab.vtk`. The second pass saves the repaired
+`mesh.h5` and `mesh.vtu` in `quality/`.
 
-To test interior Steiner points, run
-`python meshing_scripts/embed_sumatra_slab2.py --steiner-ribbon` or call
-`repair_ribbon(steiner=True)`. This reads `subdivision/mesh.h5` and writes
-to `steiner/`. Original vertices and labelled faces stay fixed.
+### Unrefined comparison
 
-Recheck quality after changing `spacing`. With a 5 km ribbon, the unmodified
-0.10° extrusion had 128 cells below 0.01 and the 0.05° extrusion had none.
-These counts exclude the regional mesh surrounding the ribbon.
+Run the same script with these options in order. Each step keeps its input.
+
+| Option | Operation | Output below the regional ribbon folder |
+|---|---|---|
+| `--regional-ribbon` | Extrude the sampled triangles | Root |
+| `--repair-ribbon` | Smooth and reconnect tetrahedra | `quality/` |
+| `--subdivide-ribbon` | Reconnect neighbouring prisms | `subdivision/` |
+| `--steiner-ribbon` | Test interior points | `steiner/` |
+
+Use the `Slab` face label to identify the interface after reconnection.
+Vertex membership alone is ambiguous on the curved sheet.
 
 ### Small patch
 

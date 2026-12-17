@@ -20,7 +20,10 @@ mesh cells and leave the Slab2 geometry unchanged.
 - [x] Compare all six three-tetrahedron prism splits with joint subdivision of adjacent prisms. Joint subdivision reduced the ribbon count from 473 to 312 while preserving labelled faces and thickness.
 - [x] Test interior Steiner points at 0.25°. Nine points reduced the ribbon count from 312 to 302 without worsening the lower end of the quality distribution. The 41 exterior cells were unchanged.
 - [x] Compare 5 km ribbon extrusions from 0.25° through 0.05°. At native spacing all ribbon tetrahedra passed 0.01 before embedding.
-- [ ] Test a finer slab sampling in the full regional mesh. Recheck the surrounding cells separately, especially near the trench.
+- [x] Refine the 0.25° surface before extrusion. Adding 161 edge midpoints cleared all 473 ribbon failures while keeping the original Slab2 geometry and 5 km thickness.
+- [x] Repair the surrounding regional mesh after adaptive extrusion. The count below 0.01 fell from 218 to 24 outside the ribbon.
+- [ ] Locate the remaining 24 low-quality exterior tetrahedra and check whether local refinement can improve them without changing the slab or boundary geometry.
+- [ ] Compare finer Slab2 sampling with adaptive surface refinement in the full regional model.
 - [ ] Once mesh quality is verified, assign rheology to `WeakZone` cells and compare the regional Stokes solution with an isotropic baseline.
 
 ## If explicit plate-interface slip becomes a priority
