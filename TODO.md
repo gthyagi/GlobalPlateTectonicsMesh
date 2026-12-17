@@ -23,8 +23,8 @@ mesh cells and leave the Slab2 geometry unchanged.
 - [x] Refine the 0.25° surface before extrusion. Adding 161 edge midpoints cleared all 473 ribbon failures while keeping the original Slab2 geometry and 5 km thickness.
 - [x] Repair the surrounding regional mesh after adaptive extrusion. The count below 0.01 fell from 218 to 24 outside the ribbon.
 - [x] Repair the 24 exterior tetrahedra between the shallow rim and upper boundary at 0.25°. All 220,367 cells passed 0.01 with the ribbon and boundary labels unchanged.
-- [x] Repeat the regional workflow at 0.20°. Exterior repair reduced the count below 0.01 from 23 to 1. All 84,078 ribbon cells passed.
-- [ ] Resolve the remaining 0.20° exterior cell near 99.67°E, 3.67°S while preserving the labelled faces and 5 km thickness.
+- [x] Repeat the regional workflow at 0.20°. All 289,073 tetrahedra passed 0.01, including 84,078 ribbon cells.
+- [x] Repair the last exterior cell near 99.67°E, 3.67°S by reusing three interior vertices. Verified the original slab surface, 5 km thickness, boundary labels and checkpoint connectivity.
 - [ ] Once mesh quality is verified, assign rheology to `WeakZone` cells and compare the regional Stokes solution with an isotropic baseline.
 
 ## If explicit plate-interface slip becomes a priority
