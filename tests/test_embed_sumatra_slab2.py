@@ -246,3 +246,37 @@ def test_full_regional_ribbon(tmp_path):
     for view in ("ribbon", "section"):
         assert (folder / f"{view}.png").read_bytes().startswith(b"\x89PNG")
         assert "<html" in (folder / f"{view}.html").read_text().lower()
+
+
+def test_ribbon_quality_repair(tmp_path):
+    """Run the saved-mesh repair on a small regional grid and retain the input."""
+    source = tmp_path / DEPTH
+    source.parent.mkdir(parents=True)
+    x, y = np.meshgrid(np.arange(5) / 4, np.arange(5) / 4)
+    grid = np.stack((100 + x, -2 + y, -35 - 35*x - 10*y**2), axis=-1)
+    np.savetxt(source, grid.reshape(-1, 3), delimiter=",")
+
+    notebook = regional_notebook()
+    settings = next(cell for cell in notebook.cells if "shell_depth =" in cell.source)
+    settings.source += """
+regional_ribbon = True
+output = output.with_name(output.name + "_ribbon_5km")
+output.mkdir()
+shell_depth = 175
+southwest, northeast = [99.5, -2.5], [101.5, -0.5]
+far_size = 10.0
+"""
+    end = next(i for i, cell in enumerate(notebook.cells) if 'info["n_slit_faces"]' in cell.source)
+    notebook.cells = notebook.cells[:end+1]
+    notebook.cells[-1].source += "\nrepaired = repair_ribbon()"
+    NotebookClient(notebook, timeout=480).execute(cwd=str(tmp_path))
+
+    folder = tmp_path / "output/sumatra_regional_0.25deg_ribbon_5km"
+    original = pv.read(folder / "mesh.vtu")
+    repaired = pv.read(folder / "quality/mesh.vtu")
+    assert original["WeakZone"].sum() == 6 * 32
+    assert repaired["ScaledJacobian"].min() > 0
+    assert (repaired["ScaledJacobian"] < 0.01).sum() <= (original["ScaledJacobian"] < 0.01).sum()
+    with h5py.File(folder / "quality/mesh.h5") as saved:
+        assert saved["labels/Slab/41/indices"].size == 32
+        assert saved["labels/WeakZone/72/indices"].size == repaired["WeakZone"].sum()

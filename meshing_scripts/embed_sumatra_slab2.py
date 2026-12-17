@@ -244,6 +244,63 @@ if __name__ == "__main__" and "--ribbon" in sys.argv:
     raise SystemExit
 
 
+def slab_normals(points, triangles):
+    """Reconstruct area-weighted normals to verify both sides of the zone."""
+    a, b, c = points[triangles].transpose(1, 0, 2)
+    normal = np.zeros_like(points)
+    np.add.at(normal, triangles.ravel(), np.cross(b - a, c - a).repeat(3, axis=0))
+    normal /= np.linalg.norm(normal, axis=1, keepdims=True)
+    return normal
+
+
+# %% Improve an existing regional ribbon without overwriting the input mesh.
+def repair_ribbon():
+    """Smooth free vertices and reconnect local cavities with UW3."""
+    from underworld3.utilities._plex_topology import closure_points
+
+    source = root / "output" / f"sumatra_regional_{spacing:.2f}deg_ribbon_5km"
+    folder = source / "quality"
+    original = uw.discretisation.Mesh(str(source / "mesh.h5"), simplex=True)
+    slab = pv.read(source / "slab.vtk")
+    before = pv.read(source / "mesh.vtu")
+    print(f"Before repair: {(before['ScaledJacobian'] < 0.01).sum():,} cells below 0.01")
+    repaired = original.improve_mesh_quality(min_scaled_jacobian=0.01, verbose=True)
+
+    # UW3 keeps the original vertex indices when adding interior points.
+    # Compare the triangular faces under each label, including the ribbon skin.
+    def faces(mesh, name, value):
+        dm = mesh.dm
+        first, end = dm.getHeightStratum(1)
+        ids = dm.getLabel(name).getStratumIS(value).getIndices()
+        ids = ids[(ids >= first) & (ids < end)]
+        assert len(ids), name
+        vertices = closure_points(dm, ids, 0) - dm.getDepthStratum(0)[0]
+        return np.unique(np.sort(vertices, axis=1), axis=0)
+
+    labels = [(b.name, b.value) for b in original.boundaries]
+    for name, value in labels + [("WeakZone_skin", 72)]:
+        fixed = faces(original, name, value)
+        np.testing.assert_array_equal(faces(repaired, name, value), fixed)
+        ids = np.unique(fixed)
+        np.testing.assert_array_equal(repaired.X.coords[ids], original.X.coords[ids])
+
+    zone = repaired.cells_labelled("WeakZone", 72)
+    folder.mkdir(exist_ok=True)
+    centre_id = np.argmin(np.linalg.norm(slab.points / np.linalg.norm(
+        slab.points, axis=1, keepdims=True) - up, axis=1))
+    result = save_ribbon(repaired, zone, folder, slab.points,
+                         slab_normals(slab.points, slab.regular_faces), slab.points[centre_id])
+    old_zone = before.extract_cells(before["WeakZone"].astype(bool))
+    np.testing.assert_allclose([result.volume, result.extract_cells(zone).volume],
+                               [before.volume, old_zone.volume], rtol=1e-10, atol=0)
+    return repaired
+
+
+if __name__ == "__main__" and "--repair-ribbon" in sys.argv:
+    repair_ribbon()
+    raise SystemExit
+
+
 # %% [markdown]
 # ## 1. Read the complete Sumatra model
 #
@@ -390,11 +447,7 @@ if regional_ribbon:
     assert info["n_slit_faces"] == len(triangles)
     zone = mesh.cells_labelled("WeakZone", 72)
     assert zone.sum() == 6 * len(triangles)
-    # Reconstruct the area-weighted normals to check the offsets independently.
-    a, b, c = points[triangles].transpose(1, 0, 2)
-    normal = np.zeros_like(points)
-    np.add.at(normal, triangles.ravel(), np.cross(b - a, c - a).repeat(3, axis=0))
-    normal /= np.linalg.norm(normal, axis=1, keepdims=True)
+    normal = slab_normals(points, triangles)
     centre_point = points[np.argmin((lon - 100.5)**2 + (lat + 1.5)**2)]
     volume = save_ribbon(mesh, zone, output, points, normal, centre_point)
     np.testing.assert_allclose(volume.volume, grid.volume, rtol=1e-10, atol=0)
