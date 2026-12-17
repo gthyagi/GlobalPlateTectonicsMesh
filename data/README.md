@@ -1,6 +1,6 @@
 # Geological inputs for UW3 meshing
 
-The [Sumatra notebook](../meshing_scripts/embed_slab2.ipynb) uses one
+The [Sumatra script](../meshing_scripts/embed_slab2.py) uses one
 depth grid. Slab thickness is optional because the interface is a surface.
 
 ## Local data directory
@@ -17,9 +17,9 @@ the absolute path to your collection.
 ln -s ../../PlateTectonicsTools data/PlateTectonicsTools
 ```
 
-## Sumatra notebook input
+## Sumatra script input
 
-Use the March 2018 USGS Slab2 distribution. The notebook expects this
+Use the March 2018 USGS Slab2 distribution. The script expects this
 file relative to the project root.
 
 ```text
@@ -27,7 +27,7 @@ data/PlateTectonicsTools/Slab2_AComprehe/Slab2Distribute_Mar2018/Slab2_TXT/sum_s
 ```
 
 The XYZ columns are longitude and latitude in degrees and signed depth
-in kilometres, negative below the surface. The notebook selects 100–101°E,
+in kilometres, negative below the surface. The script selects 100–101°E,
 2–1°S and reverses the depth sign. It requires all 441 samples at 0.05°
 spacing to avoid triangulating across gaps. The depth range is 29.35–115.63 km.
 
@@ -38,7 +38,7 @@ See the distribution's README for model limits.
 
 | Dataset | When to use it |
 | --- | --- |
-| `Slab2_TXT/*_slab2_dep_*.xyz` | Surface geometry for 27 regional models. Select the region and date from its filename. The notebook has a Sumatra-specific window. |
+| `Slab2_TXT/*_slab2_dep_*.xyz` | Surface geometry for 27 regional models. Select the region and date from its filename. The script has a Sumatra-specific window. |
 | `Slab2Clips/sum_slab2_clp_02.23.18.csv` | Use the matching polygon to constrain the full slab outline. Dropping NaN samples alone can leave triangles bridging bays or gaps. This particular file contains whitespace-separated longitude and latitude pairs despite the CSV extension. |
 | `Slab2_TXT/` files with `_str_` and `_dip_` | Compare strike and dip with orientations computed from the triangulated surface. |
 | `Slab2_TXT/` files with `_unc_` and `_thk_` | Depth uncertainty helps assess confidence in the geometry. Thickness is useful for future finite-thickness models. |
@@ -58,4 +58,4 @@ work. The XYZ reader does not accept grids, polygons or trench files.
 | `global_tectonics/plates&provinces/shp/` | Alternative plate model with `plate_boundaries.shp`, `plates.shp`, `oc_boundaries.shp` and `global_gprv.shp` for plate, ocean–continent and geological province boundaries. Quote paths containing `&` in the shell. |
 
 The `gmsh_workflows/` and `tetgen_tools/` folders contain earlier meshing
-experiments. Neither is needed for the notebook.
+experiments. Neither is needed for the script.

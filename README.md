@@ -1,32 +1,38 @@
 # Global Plate Tectonics Mesh
 
-[Embed a Slab2 surface in an Underworld3 mesh](meshing_scripts/embed_slab2.ipynb)
-is a single Jupyter notebook. It uses the Sumatra depth grid to construct
-a curved, open interface inside a regional tetrahedral mesh.
+[embed_slab2.py](meshing_scripts/embed_slab2.py) is a single Python script
+organised into notebook-style code cells (`# %%`) and explanatory Markdown
+cells (`# %% [markdown]`). It embeds a curved Sumatra slab interface in a
+regional Underworld3 tetrahedral mesh.
 
-## Run the notebook
+## Run in VS Code
 
 1. [Link the USGS Slab2 data](data/README.md) from the repository root.
-2. Open the notebook in VS Code and select the Python kernel in the UW3
-   checkout at `.pixi/envs/amr-dev/bin/python`. The terminal profile
-   `uw3_activate` is local to this workspace. The notebook kernel is a
-   separate selection.
-3. Choose **Run All** in a fresh kernel. Run in serial from the repository
-   root or the notebook directory. The last cell plots a cross-section.
+2. Open the Python file with the Python and Jupyter extensions enabled.
+   Select **Run Cell** above the first code cell. In the Interactive Window,
+   select the UW3 kernel at `.pixi/envs/amr-dev/bin/python` in the UW3 checkout.
+3. Run the remaining cells in order or choose **Run All Cells** in a fresh
+   kernel. Start in the repository root or the `meshing_scripts/` directory.
 
-Tested with Python 3.12 and UW3 commit `90be8a33`. The installed UW3
-must provide `Mesh.add_conforming_sheet`. From another checkout you can
-launch Jupyter in an existing UW3 Pixi environment by adjusting this path.
+## Run as a Python script
+
+From the repository root in the local `uw3_activate` terminal, run
+`python meshing_scripts/embed_slab2.py`. The script saves the visualisations
+without opening any windows. To activate Pixi manually, adjust the manifest
+path for your UW3 checkout and run the following commands.
 
 ```sh
 pixi shell --as-is --manifest-path ../uw3_git_gthyagi_latest/underworld3/pixi.toml -e amr-dev
-python -m jupyter lab meshing_scripts/embed_slab2.ipynb
+python meshing_scripts/embed_slab2.py
 ```
+
+Run in serial. Tested with Python 3.12 and UW3 commit `90be8a33`.
+The installed UW3 must provide `Mesh.add_conforming_sheet`.
 
 ## Explore the mesh in 3D
 
 Each stage includes a PyVista view. Drag to rotate, shift-drag to pan and
-scroll to zoom. The notebook uses the Trame HTML exporter in `amr-dev`.
+scroll to zoom. The script uses the Trame HTML exporter in `amr-dev`.
 If your viewer blocks interactive frames, set `interactive = False` in the
 first plotting cell and rerun. Open any HTML file in `output/slab2/views/`
 in a browser for independent interaction.
@@ -44,7 +50,7 @@ in a browser for independent interaction.
 
 ## What the mesh represents
 
-The notebook uses a 6,371 km sphere for both the geographical conversion
+The script uses a 6,371 km sphere for both the geographical conversion
 and the background mesh. This keeps the depth convention explicit. For an
 ellipsoidal reference, change both the conversion and the mesh geometry.
 
@@ -69,7 +75,7 @@ Rerunning replaces files in `output/slab2/`.
 | `slab.vtk` | Original triangulated interface |
 | `section.png` | Cross-section through the volume and interface |
 
-In the activated terminal, run `python -m pytest -q` to execute the notebook
+In the activated terminal, run `python -m pytest -q` to execute the Python cells via Jupytext
 in a temporary directory. The test checks the saved label, tetrahedron
 orientation and connectivity of every slab triangle. It uses a synthetic
 patch when the local Slab2 file is unavailable.

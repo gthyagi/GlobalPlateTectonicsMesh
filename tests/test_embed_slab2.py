@@ -1,25 +1,24 @@
-"""Execute the notebook in isolation and verify the exported tetrahedral mesh."""
+"""Execute the Python cells in isolation and verify the exported tetrahedral mesh."""
 
 from collections import Counter
 from itertools import combinations
 from pathlib import Path
 
 import h5py
-import nbformat
+import jupytext
 from nbclient import NotebookClient
 import numpy as np
 import pyvista as pv
 from scipy.spatial import cKDTree
 
 ROOT = Path(__file__).resolve().parents[1]
-BOOK = ROOT / "meshing_scripts/embed_slab2.ipynb"
+SCRIPT = ROOT / "meshing_scripts/embed_slab2.py"
 DEPTH = Path("data/PlateTectonicsTools/Slab2_AComprehe/Slab2Distribute_Mar2018/"
              "Slab2_TXT/sum_slab2_dep_02.23.18.xyz")
 
 
 def test_slab_embedding(tmp_path):
-    notebook = nbformat.read(BOOK, as_version=4)
-    nbformat.validate(notebook)
+    notebook = jupytext.read(SCRIPT, fmt="py:percent")
     source = tmp_path / DEPTH
     source.parent.mkdir(parents=True)
     if (ROOT / DEPTH).exists():
