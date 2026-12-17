@@ -33,6 +33,27 @@ north = np.cross(up, east)
 mesh_style = dict(color="#cfdeeb", show_edges=True, edge_color="#57728a", lighting=False)
 
 
+def fit_view(plot, margin=0.06, footer=0.0):
+    """Fit the projected geometry without distorting the spherical mesh."""
+    plot.enable_parallel_projection()
+    camera = plot.camera
+    camera.OrthogonalizeViewUp()
+    axes = np.array([np.cross(camera.direction, camera.up), camera.up])
+    xy = np.vstack([mesh.points for mesh in plot.meshes]) @ axes.T
+    lo, hi = xy.min(axis=0), xy.max(axis=0)
+    width, height = hi - lo
+    aspect = plot.window_size[0] / plot.window_size[1]
+    scale = max(width / (aspect * (1 - 2 * margin)), height / (1 - 2 * margin - footer))
+
+    # Shift the mesh above the depth legend while keeping the viewing direction.
+    centre = (lo + hi) / 2 - [0, footer * scale / 2]
+    shift = (centre - axes @ camera.focal_point) @ axes
+    camera.position += shift
+    camera.focal_point += shift
+    camera.parallel_scale = scale / 2
+    plot.reset_camera_clipping_range()
+
+
 @contextmanager
 def view(name):
     """Display inline in Jupyter or in a native window from the terminal."""
@@ -42,7 +63,7 @@ def view(name):
         plot.set_background("#f5f8fb")
         yield plot
         plot.view_vector(0.65 * east - north + 0.55 * up, viewup=up)
-        plot.camera.zoom(1.18)
+        fit_view(plot, footer=0.13 if plot.scalar_bars else 0.0)
         # Save the initial camera view before the user rotates or closes the window.
         if not plot.off_screen:
             plot.show(title=name, interactive=False, auto_close=False)
@@ -53,9 +74,9 @@ def view(name):
         plot.close()
 
 
-def add_depth(plot, geometry, limits=(20, 120), **style):
+def add_depth(plot, geometry, **style):
     geometry["Depth (km)"] = R * (1 - np.linalg.norm(geometry.points, axis=1))
-    plot.add_mesh(geometry, scalars="Depth (km)", cmap="viridis_r", clim=limits,
+    plot.add_mesh(geometry, scalars="Depth (km)", cmap="viridis_r",
                   scalar_bar_args={"color": "#213754", "fmt": "%.0f"}, **style)
 
 
@@ -75,7 +96,7 @@ xyz = uw.coordinates.geographic_to_cartesian(lon, lat, depth, a=R, b=R)
 points = np.column_stack(xyz) / R
 
 with view("01_sumatra") as plot:
-    add_depth(plot, pv.PolyData(points), (0, 700), point_size=3)
+    add_depth(plot, pv.PolyData(points), point_size=3)
     plot.add_mesh(pv.Sphere(radius=0.012, center=up), color="#ef4938")
 
 # %% [markdown]
@@ -216,7 +237,7 @@ for lines, colour, width in [(cross_section.extract_all_edges(), "#8b9eb0", 1),
 
 # Look along the section normal with increasing depth down the page.
 plot.view_vector((0, 0, -1), viewup=(0, -1, 0))
-plot.enable_parallel_projection()
+fit_view(plot, margin=0.12)
 plot.show_bounds(xtitle="East (km)", ytitle="Depth (km)", show_zaxis=False,
                  n_xlabels=5, n_ylabels=6, fmt="%.0f")
 if not plot.off_screen:
