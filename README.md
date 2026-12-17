@@ -28,11 +28,11 @@ checkout, export `UW3_ROOT` pointing to the directory containing its
 ```
 
 The tests and background mesh need no geological data. For the surface,
-use the [Slab2 XYZ file](data/README.md). The following path matches the
-existing sibling data checkout. Change it if your file is elsewhere.
+follow the [local data setup and dataset guide](data/README.md) to link
+your existing PlateTectonicsTools directory, then run the commands below.
 
 ```sh
-slab=../PlateTectonicsTools/Slab2_AComprehe/Slab2Distribute_Mar2018/Slab2_TXT/sum_slab2_dep_02.23.18.xyz
+slab=data/PlateTectonicsTools/Slab2_AComprehe/Slab2Distribute_Mar2018/Slab2_TXT/sum_slab2_dep_02.23.18.xyz
 ./uw-python examples/01_read_slab2.py "$slab"
 ./uw-python examples/02_create_fault_surface.py "$slab"
 ```
