@@ -36,3 +36,12 @@ The script saves the input surface (`slab.vtk`), refined background
 (`refined.vtu`) and plots in `output/sumatra_slab2_mesh/`. Only a successful
 cut produces an embedded mesh (`embedded.h5` and `embedded.vtu`).
 Coordinates are in Earth radii (6,371 km).
+
+## Inspect the cavity
+
+With both input files saved, run `python meshing_scripts/diagnose_sumatra_cavity.py`
+in the same environment (Python 3.12). This serial diagnostic uses private UW3
+functions and writes PyVista views and CSV traces to `output/sumatra_cavity/`.
+Continuing the stock repair passes on checks 23 and 21 at clearances 0.30
+and 0.45. An experimental [smaller-sector repair](https://doi.org/10.1080/19942060.2016.1174888)
+passes on checks 15 and 16. Neither test refills the cavity.
