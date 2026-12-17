@@ -269,6 +269,7 @@ far_size = 10.0
     end = next(i for i, cell in enumerate(notebook.cells) if 'info["n_slit_faces"]' in cell.source)
     notebook.cells = notebook.cells[:end+1]
     notebook.cells[-1].source += "\nrepaired = repair_ribbon()\nsubdivided = repair_ribbon(subdivide=True)"
+    notebook.cells[-1].source += "\nsteiner = repair_ribbon(steiner=True)"
     NotebookClient(notebook, timeout=480).execute(cwd=str(tmp_path))
 
     folder = tmp_path / "output/sumatra_regional_0.25deg_ribbon_5km"
@@ -293,3 +294,17 @@ far_size = 10.0
     with h5py.File(folder / "subdivision/mesh.h5") as saved:
         assert saved["labels/Slab/41/indices"].size == 32
         assert saved["labels/WeakZone/72/indices"].size == subdivided["WeakZone"].sum()
+
+    steiner = pv.read(folder / "steiner/mesh.vtu")
+    np.testing.assert_array_equal(steiner.points[:subdivided.n_points], subdivided.points)
+    np.testing.assert_array_equal(exterior_cells(steiner), exterior_cells(subdivided))
+    assert steiner["ScaledJacobian"].min() > 0
+    old_q = np.sort(subdivided["ScaledJacobian"][subdivided["WeakZone"].astype(bool)])
+    new_q = np.sort(steiner["ScaledJacobian"][steiner["WeakZone"].astype(bool)])
+    low = new_q[new_q < 0.01]
+    assert len(low) <= (old_q < 0.01).sum()
+    assert np.all(low >= old_q[:len(low)] - 1e-12)
+    assert len(np.unique(steiner.cells_dict[pv.CellType.TETRA])) == steiner.n_points
+    with h5py.File(folder / "steiner/mesh.h5") as saved:
+        assert saved["labels/Slab/41/indices"].size == 32
+        assert saved["labels/WeakZone/72/indices"].size == steiner["WeakZone"].sum()

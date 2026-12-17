@@ -59,6 +59,15 @@ vertices. Results go in `subdivision/`. Use the `Slab` face label to
 identify the interface. Some new tetrahedra have four vertices on the curved
 sheet, so vertex membership alone is ambiguous.
 
+To test interior Steiner points, run
+`python meshing_scripts/embed_sumatra_slab2.py --steiner-ribbon` or call
+`repair_ribbon(steiner=True)`. This reads `subdivision/mesh.h5` and writes
+to `steiner/`. Original vertices and labelled faces stay fixed.
+
+Recheck quality after changing `spacing`. With a 5 km ribbon, the unmodified
+0.10° extrusion had 128 cells below 0.01 and the 0.05° extrusion had none.
+These counts exclude the regional mesh surrounding the ribbon.
+
 ### Small patch
 
 Run `python meshing_scripts/embed_sumatra_slab2.py --ribbon` or execute the

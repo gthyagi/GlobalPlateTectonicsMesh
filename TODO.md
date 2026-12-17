@@ -18,7 +18,9 @@ mesh cells and leave the Slab2 geometry unchanged.
 - [x] Embed the full 0.25° Sumatra slab in the regional mesh and verify the 5 km thickness at all 4,601 nodes.
 - [x] Run UW3 quality repair on the 769 low-quality tetrahedra. Verify slab geometry, 5 km thickness, labels and volumes. The direct pass cleared 255 cells outside the ribbon.
 - [x] Compare all six three-tetrahedron prism splits with joint subdivision of adjacent prisms. Joint subdivision reduced the ribbon count from 473 to 312 while preserving labelled faces and thickness.
-- [ ] Investigate the 353 cells still below 0.01 (312 inside, 41 outside). Test extra interior vertices while keeping the Slab2 and ribbon skin triangles fixed.
+- [x] Test interior Steiner points at 0.25°. Nine points reduced the ribbon count from 312 to 302 without worsening the lower end of the quality distribution. The 41 exterior cells were unchanged.
+- [x] Compare 5 km ribbon extrusions from 0.25° through 0.05°. At native spacing all ribbon tetrahedra passed 0.01 before embedding.
+- [ ] Test a finer slab sampling in the full regional mesh. Recheck the surrounding cells separately, especially near the trench.
 - [ ] Once mesh quality is verified, assign rheology to `WeakZone` cells and compare the regional Stokes solution with an isotropic baseline.
 
 ## If explicit plate-interface slip becomes a priority
