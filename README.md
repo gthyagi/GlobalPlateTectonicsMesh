@@ -30,7 +30,23 @@ Set `global_shell = False` in the settings cell for the regional mesh in
 For optional [cavity diagnostics](https://github.com/gthyagi/underworld3/blob/feature/slab2-fault-surfaces/scripts/sessions/diagnose_sumatra_cavity.py),
 run the UW3 script here with `SUMATRA_MESH_DIR=output/sumatra_global_0.25deg`.
 
-## 5 km ribbon test
+## 5 km weak zone
+
+Run `python meshing_scripts/embed_sumatra_slab2.py --regional-ribbon`.
+In VS Code, set `regional_ribbon = True` in the settings and run through
+**Full regional weak zone**. Restart the kernel after rebuilding UW3.
+
+UW3's `place_fault_ribbon()` offsets the full 0.25° surface by ±2.5 km
+along vertex normals. The unsplit zone follows the sampled outline with no
+extra margin. `Slab` (41) labels the middle faces and `WeakZone` (72) labels
+the cells. No rheology is assigned.
+
+In `output/sumatra_regional_0.25deg_ribbon_5km/`, open `ribbon.html` for the
+regional view or `section.html` for the orange zone and navy mid-surface.
+Use `mesh.h5` in UW3 or `mesh.vtu` and `weak_zone.vtu` in PyVista.
+Check `ScaledJacobian` before modelling. Some cells fall below 0.01.
+
+### Small patch
 
 Run `python meshing_scripts/embed_sumatra_slab2.py --ribbon` or execute the
 setup cells through the optional ribbon cell and call `ribbon = sumatra_ribbon()`.

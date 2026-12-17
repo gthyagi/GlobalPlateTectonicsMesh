@@ -206,3 +206,43 @@ def test_sumatra_ribbon(tmp_path):
     faces = np.sort(faces[np.isin(faces, ids)].reshape(-1, 3), axis=1)
     unique, counts = np.unique(faces, axis=0, return_counts=True)
     assert len(unique) == 800 and np.all(counts == 2)
+
+
+@pytest.mark.skipif(not (ROOT / DEPTH).exists(), reason="Needs the local Slab2 grid")
+def test_full_regional_ribbon(tmp_path):
+    """Check the regional ribbon and every shared mid-surface triangle."""
+    source = tmp_path / DEPTH
+    source.parent.mkdir(parents=True)
+    source.symlink_to(ROOT / DEPTH)
+    notebook = regional_notebook()
+    settings = next(cell for cell in notebook.cells if "global_shell =" in cell.source)
+    settings.source = settings.source.replace('regional_ribbon = "--regional-ribbon" in sys.argv',
+                                              'regional_ribbon = True')
+    end = next(i for i, cell in enumerate(notebook.cells) if 'info["n_slit_faces"]' in cell.source)
+    notebook.cells = notebook.cells[:end+1]
+    NotebookClient(notebook, timeout=480).execute(cwd=str(tmp_path))
+
+    folder = tmp_path / "output/sumatra_regional_0.25deg_ribbon_5km"
+    volume = pv.read(folder / "mesh.vtu")
+    slab = pv.read(folder / "slab.vtk")
+    assert (slab.n_points, slab.n_cells) == (4601, 8672)
+    zone = np.flatnonzero(volume["WeakZone"])
+    assert len(zone) == pv.read(folder / "weak_zone.vtu").n_cells == 52032
+    assert volume["ScaledJacobian"].min() > 0
+    with h5py.File(folder / "mesh.h5") as saved:
+        np.testing.assert_array_equal(saved["labels/WeakZone/72/indices"][:].ravel(), zone)
+        assert saved["labels/Slab/41/indices"].size == slab.n_cells
+        for side in ("Upper", "Lower", "North", "South", "West", "East"):
+            assert next(iter(saved[f"labels/{side}"].values()))["indices"].size > 0
+
+    distance, ids = cKDTree(volume.points).query(slab.points)
+    assert distance.max() < 1e-12
+    cells = volume.cells_dict[pv.CellType.TETRA][zone]
+    faces = cells[np.isin(cells, ids).sum(axis=1) == 3]
+    faces = np.sort(faces[np.isin(faces, ids)].reshape(-1, 3), axis=1)
+    unique, counts = np.unique(faces, axis=0, return_counts=True)
+    assert np.all(counts == 2)
+    np.testing.assert_array_equal(unique, np.unique(np.sort(ids[slab.regular_faces], axis=1), axis=0))
+    for view in ("ribbon", "section"):
+        assert (folder / f"{view}.png").read_bytes().startswith(b"\x89PNG")
+        assert "<html" in (folder / f"{view}.html").read_text().lower()

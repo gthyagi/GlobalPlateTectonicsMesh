@@ -2,7 +2,8 @@
 # # Embed the full Sumatra Slab2 surface
 #
 # Sample the Slab2 grid at 0.25° and embed the surface as shared
-# tetrahedron faces. The slab has no assigned thickness or slip law.
+# tetrahedron faces. Set regional_ribbon=True for a 5 km unsplit weak zone.
+# Neither representation assigns a material or slip law.
 # Run in order with the UW3 `amr-dev` kernel. Plots appear below each cell.
 
 # %%
@@ -24,8 +25,13 @@ if root.name == "meshing_scripts":
 data = root / "data/PlateTectonicsTools/Slab2_AComprehe/Slab2Distribute_Mar2018/Slab2_TXT"
 global_shell = True  # Set False for the smaller regional model.
 spacing = 0.25  # Degrees. Use 0.05 for the original Slab2 grid.
+regional_ribbon = "--regional-ribbon" in sys.argv
+if regional_ribbon:
+    global_shell = False
 domain = "global" if global_shell else "regional"
 output = root / "output" / f"sumatra_{domain}_{spacing:.2f}deg"
+if regional_ribbon:
+    output = output.with_name(output.name + "_ribbon_5km")
 output.mkdir(parents=True, exist_ok=True)
 R = 6371.0  # Earth radius in km
 shell_depth = R - 3480.0 if global_shell else 1000.0
@@ -162,49 +168,66 @@ def sumatra_ribbon():
     first = dm.getHeightStratum(0)[0]
     for cell in np.flatnonzero(zone):
         dm.setLabelValue("WeakZone", int(first + cell), 72)
+    # Measure the separation of opposite ribbon nodes along the local slab normal.
+    normal = np.cross(*np.gradient(sheet, axis=(0, 1)))
+    normal /= np.linalg.norm(normal, axis=2, keepdims=True)
+    save_ribbon(mesh, zone, folder, sheet, normal, sheet[10, 10], band)
+    return mesh
+
+
+def save_ribbon(mesh, zone, folder, sheet, normal, centre_point, band=None):
+    """Save the tagged mesh, check all three layers and plot a local section."""
     mesh.write(str(folder / "mesh.h5"), petsc_format=True)
     path = folder / "mesh.vtu"
     mesh.vtk(str(path))
     volume = pv.read(path)
     assert np.array_equal(volume.points, mesh.X.coords)
-    volume.cell_data["Band"] = band.astype(np.uint8)
+    if band is not None:
+        volume.cell_data["Band"] = band.astype(np.uint8)
     volume.cell_data["WeakZone"] = zone.astype(np.uint8)
     quality = volume.cell_quality("scaled_jacobian")["scaled_jacobian"]
-    assert quality.min() > 0
+    assert quality.min() > 0, quality.min()
     volume.cell_data["ScaledJacobian"] = quality
     volume.save(path)
     print(f"{volume.n_cells:,} tetrahedra, minimum scaled Jacobian {quality.min():.6f}")
+    print(f"{(quality < 0.01).sum():,} below 0.01, {(quality[zone] < 0.01).sum():,} in the weak zone")
 
-    # Measure the separation of opposite ribbon nodes along the local slab normal.
-    normal = np.cross(*np.gradient(sheet, axis=(0, 1)))
-    normal /= np.linalg.norm(normal, axis=2, keepdims=True)
     tree = cKDTree(volume.points)
     rails = []
     for shift in (-2.5, 0, 2.5):
         distance, ids = tree.query(sheet + shift * normal / R)
         assert distance.max() < 1e-12
         rails.append(volume.points[ids])
-    width = R * np.linalg.norm(rails[2] - rails[0], axis=2)
+    width = R * np.linalg.norm(rails[2] - rails[0], axis=-1)
     np.testing.assert_allclose(width, 5, rtol=1e-10)
     print(f"Thickness at {width.size} grid nodes: {width.min():.6f}–{width.max():.6f} km")
 
     # Cut through the mesh slightly north of the centre row to avoid slicing along edges.
     slab = vis.labelled_facets_to_pv_mesh(mesh, "Slab")
-    origin = sheet[10, 10] + north / R
+    origin = centre_point + north / R
     weak = volume.extract_cells(zone)
     weak.save(folder / "weak_zone.vtu")
     cut = volume.slice(normal=north, origin=origin)
     trace = slab.slice(normal=north, origin=origin)
     orange = dict(color="#ee7734", edge_color="#8a3212", show_edges=True, lighting=False)
-    with view(folder / "ribbon", direction=0.4*east - north + 0.95*up) as plot:
-        plot.add_mesh(cut, **mesh_style)
-        plot.add_mesh(weak, **orange)
-        plot.add_text("Sumatra  /  5 km weak zone", font_size=15, color="#19354c")
+    if band is None:
+        with view(folder / "ribbon") as plot:
+            for side in ("Lower", "West", "North"):
+                wall = vis.labelled_facets_to_pv_mesh(mesh, side)
+                plot.add_mesh(wall, **mesh_style, opacity=0.23)
+            add_depth(plot, weak.extract_surface(algorithm="dataset_surface"), lighting=False)
+            plot.add_text("Sumatra  /  5 km weak zone", font_size=15, color="#19354c")
+    else:
+        with view(folder / "ribbon", direction=0.4*east - north + 0.95*up) as plot:
+            plot.add_mesh(cut, **mesh_style)
+            plot.add_mesh(weak, **orange)
+            plot.add_text("Sumatra  /  5 km weak zone", font_size=15, color="#19354c")
 
     # Show the true cross-section at equal horizontal and vertical scales.
     with view(folder / "section", direction=-north) as plot:
         for axis, km in [(east, 74), (-east, 74), (up, 62), (-up, 44)]:
             cut = cut.clip(normal=axis, origin=origin + km * axis / R)
+            trace = trace.clip(normal=axis, origin=origin + km * axis / R)
         inside = cut.cell_data["WeakZone"].astype(bool)
         plot.add_mesh(cut.extract_cells(~inside), **mesh_style)
         plot.add_mesh(cut.extract_cells(inside), **orange)
@@ -213,7 +236,7 @@ def sumatra_ribbon():
         plot.add_ruler(origin - 67*east/R - 33*up/R, origin - 17*east/R - 33*up/R,
                        label_format="%.0f", scale=R, title="km", label_color="#17354c",
                        tick_color="#17354c", number_labels=3)
-    return mesh
+    return volume
 
 
 if __name__ == "__main__" and "--ribbon" in sys.argv:
@@ -355,6 +378,30 @@ with view("05_cutaway") as plot:
         plot.add_mesh(vis.labelled_facets_to_pv_mesh(refined, side), **mesh_style)
     plot.add_mesh(surface, color="#ff793f", lighting=False)
 
+# %% Full regional weak zone. In Jupyter set regional_ribbon=True and stop here.
+if regional_ribbon:
+    from underworld3.utilities.place_surface import place_fault_ribbon
+
+    mesh, _, info = place_fault_ribbon(
+        refined, points, width=5/R, triangles=triangles, label="Slab",
+        band_label="WeakZone", band_value=72, margin_rings=0, clearance=0.7,
+        mid_level=False, split=False, verbose=True,
+    )
+    assert info["n_slit_faces"] == len(triangles)
+    zone = mesh.cells_labelled("WeakZone", 72)
+    assert zone.sum() == 6 * len(triangles)
+    # Reconstruct the area-weighted normals to check the offsets independently.
+    a, b, c = points[triangles].transpose(1, 0, 2)
+    normal = np.zeros_like(points)
+    np.add.at(normal, triangles.ravel(), np.cross(b - a, c - a).repeat(3, axis=0))
+    normal /= np.linalg.norm(normal, axis=1, keepdims=True)
+    centre_point = points[np.argmin((lon - 100.5)**2 + (lat + 1.5)**2)]
+    volume = save_ribbon(mesh, zone, output, points, normal, centre_point)
+    np.testing.assert_allclose(volume.volume, grid.volume, rtol=1e-10, atol=0)
+    print(f"{zone.sum():,} weak-zone cells, {info['n_slit_faces']:,} mid-surface faces")
+    if "--regional-ribbon" in sys.argv:
+        raise SystemExit
+
 # %% [markdown]
 # ## 5. Embed the sheet using UW3
 #
@@ -362,6 +409,8 @@ with view("05_cutaway") as plot:
 # Keep those exterior triangles fixed while UW3 fills around the shallow slab.
 
 # %%
+if regional_ribbon:
+    raise SystemExit("Ribbon complete. The remaining cells are for the zero-thickness sheet.")
 # Remove vertices within 0.3 local cell diameters of the sheet.
 embedded = refined.add_conforming_sheet(
     points, triangles, name="Slab", clearance=0.3, fixed_wall=stride > 1, verbose=True
