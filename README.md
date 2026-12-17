@@ -29,3 +29,13 @@ Set `global_shell = False` in the settings cell for the regional mesh in
 
 For optional [cavity diagnostics](https://github.com/gthyagi/underworld3/blob/feature/slab2-fault-surfaces/scripts/sessions/diagnose_sumatra_cavity.py),
 run the UW3 script here with `SUMATRA_MESH_DIR=output/sumatra_global_0.25deg`.
+
+## 5 km ribbon test
+
+Run `python meshing_scripts/embed_sumatra_slab2.py --ribbon` or execute the
+setup cells through the optional ribbon cell and call `ribbon = sumatra_ribbon()`.
+This uses a complete 0.05° patch (100–101°E, 2–1°S) and leaves the nodes unsplit.
+
+Open `ribbon.html` and `section.html` in `output/sumatra_ribbon_5km/`.
+Orange marks the candidate weak zone (`WeakZone`, 72). The full `Band` (71)
+includes an extrapolated margin. No viscosity or slip law is assigned.

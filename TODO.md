@@ -12,6 +12,10 @@ mesh cells and leave the Slab2 geometry unchanged.
 - [ ] Repeat at finer mesh resolution. The zone spans one cell on each side, so its physical width varies with cell size. Check how this affects plate coupling.
 - [ ] Test the formulation in the global mantle convection model.
 
+## Finite-width alternative
+
+- [x] Test a 5 km unsplit ribbon on a complete Sumatra patch and visualise the weak-zone footprint and mesh in PyVista.
+
 ## If explicit plate-interface slip becomes a priority
 
 - [ ] Use the same Slab2 geometry to build a split-node fault and choose a slip law.

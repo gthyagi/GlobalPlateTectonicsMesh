@@ -159,3 +159,50 @@ def test_full_regional_refinement(tmp_path):
     assert not list(output.glob("background*"))
     assert not (output / "embedded.h5").exists()
     assert not (output / "quality.h5").exists()
+
+
+@pytest.mark.skipif(not (ROOT / DEPTH).exists(), reason="Needs the local Slab2 grid")
+def test_sumatra_ribbon(tmp_path):
+    """The complete 21 by 21 patch must remain inside the unsplit band."""
+    source = tmp_path / DEPTH
+    source.parent.mkdir(parents=True)
+    source.symlink_to(ROOT / DEPTH)
+    notebook = jupytext.read(SCRIPT, fmt="py:percent")
+    end = next(i for i, cell in enumerate(notebook.cells) if "def sumatra_ribbon" in cell.source)
+    notebook.cells = notebook.cells[:end+1]
+    notebook.cells[-1].source += "\nribbon = sumatra_ribbon()"
+    NotebookClient(notebook, timeout=240).execute(cwd=str(tmp_path))
+
+    folder = tmp_path / "output/sumatra_ribbon_5km"
+    volume = pv.read(folder / "mesh.vtu")
+    zone = np.flatnonzero(volume["WeakZone"])
+    band = np.flatnonzero(volume["Band"])
+    assert volume["ScaledJacobian"].min() > 0
+    assert len(band) == 22 * 22 * 12
+    assert 0 < len(zone) < len(band) and np.isin(zone, band).all()
+    assert pv.read(folder / "weak_zone.vtu").n_cells == len(zone)
+    for view in ("ribbon", "section"):
+        assert (folder / f"{view}.png").read_bytes().startswith(b"\x89PNG")
+        assert "<html" in (folder / f"{view}.html").read_text().lower()
+
+    with h5py.File(folder / "mesh.h5") as saved:
+        for name, value, ids in [("Band", 71, band), ("WeakZone", 72, zone)]:
+            np.testing.assert_array_equal(saved[f"labels/{name}/{value}/indices"][:].ravel(), ids)
+        assert saved["labels/Slab/41/indices"].size == 798
+
+    # The two corner faces excluded by UW3's split-ready label still exist.
+    grid = np.loadtxt(source, delimiter=",")
+    x, y, _ = grid.T
+    patch = grid[(100 <= x) & (x <= 101) & (-2 <= y) & (y <= -1)]
+    lon, lat, z = patch[np.lexsort((patch[:, 1], patch[:, 0]))].T
+    lon, lat = np.radians(lon), np.radians(lat)
+    points = np.column_stack((np.cos(lat)*np.cos(lon), np.cos(lat)*np.sin(lon),
+                              np.sin(lat))) * (1 + z[:, None] / 6371)
+    distance, ids = cKDTree(volume.points).query(points)
+    assert distance.max() < 1e-12
+    tetra = volume.cells_dict[pv.CellType.TETRA][zone]
+    on_sheet = np.isin(tetra, ids)
+    faces = tetra[on_sheet.sum(axis=1) == 3]
+    faces = np.sort(faces[np.isin(faces, ids)].reshape(-1, 3), axis=1)
+    unique, counts = np.unique(faces, axis=0, return_counts=True)
+    assert len(unique) == 800 and np.all(counts == 2)

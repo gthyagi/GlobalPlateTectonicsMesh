@@ -8,6 +8,7 @@
 # %%
 from contextlib import contextmanager
 from pathlib import Path
+import sys
 from tempfile import TemporaryDirectory
 
 import numpy as np
@@ -89,14 +90,16 @@ def show_view(plot, title, margin=0.06, footer=0.0):
 
 
 @contextmanager
-def view(name, *, section=False):
+def view(name, *, section=False, direction=None):
     """Display inline in Jupyter or in a native window from the terminal."""
     path = output / name
     plot = pv.Plotter(window_size=(1000, 670))
     try:
         plot.set_background("#f5f8fb")
         yield plot
-        if section:
+        if direction is not None:
+            plot.view_vector(direction, viewup=up)
+        elif section:
             plot.view_vector(0.35 * east - north + 0.25 * up, viewup=up)
         else:
             plot.view_vector(up + 0.16 * east - 0.12 * north, viewup=north)
@@ -116,6 +119,106 @@ def add_depth(plot, geometry, **style):
     geometry["Depth (km)"] = R * (1 - np.linalg.norm(geometry.points, axis=1))
     plot.add_mesh(geometry, scalars="Depth (km)", cmap="viridis_r",
                   scalar_bar_args={"color": "#213754", "fmt": "%.0f"}, **style)
+
+
+# %% Optional 5 km ribbon test. Run this cell, then call sumatra_ribbon() in Jupyter.
+def sumatra_ribbon():
+    """Embed a complete 1° patch at native Slab2 spacing without splitting nodes."""
+    from underworld3.utilities.place_surface import place_fault_ribbon
+
+    folder = root / "output/sumatra_ribbon_5km"
+    folder.mkdir(parents=True, exist_ok=True)
+    xyz = np.loadtxt(data / "sum_slab2_dep_02.23.18.xyz", delimiter=",")
+    lon, lat = xyz[:, :2].T
+    patch = xyz[(100 <= lon) & (lon <= 101) & (-2 <= lat) & (lat <= -1)]
+    patch = patch[np.lexsort((patch[:, 1], patch[:, 0]))]
+    assert np.isfinite(patch).all() and patch.shape == (441, 3)
+    lon, lat, z = patch.T
+    np.testing.assert_allclose(lon, np.repeat(np.linspace(100, 101, 21), 21))
+    np.testing.assert_allclose(lat, np.tile(np.linspace(-2, -1, 21), 21))
+    sheet = np.column_stack(uw.coordinates.geographic_to_cartesian(lon, lat, -z, a=R, b=R))
+    sheet = sheet.reshape(21, 21, 3) / R
+    print(f"Patch depths: {-z.max():.2f}–{-z.min():.2f} km")
+
+    # Leave room around the extrapolated rim inside the regional shell.
+    with TemporaryDirectory() as work:
+        base = uw.meshing.RegionalSphericalBox(
+            SWcorner=[99.5, -2.5], NEcorner=[101.5, -0.5],
+            radiusOuter=1, radiusInner=1 - 175/R, simplex=True,
+            numElementsLon=30, numElementsLat=30, numElementsDepth=24,
+            filename=str(Path(work) / "patch.msh"),
+        )
+    mesh, _, info = place_fault_ribbon(
+        base, sheet, width=5/R, label="Slab", band_label="Band",
+        margin_rings=1, mid_level=False, split=False, verbose=True,
+    )
+    band = mesh.cells_labelled("Band", 71)
+    zone = info["footprint"]
+    # UW3 extends the grid by one ring. Only the footprint is a candidate weak zone.
+    assert zone.any() and not np.any(zone & ~band)
+    print(f"{zone.sum():,} weak-zone cells, {(band & ~zone).sum():,} margin cells")
+    dm = mesh.dm
+    dm.createLabel("WeakZone")
+    first = dm.getHeightStratum(0)[0]
+    for cell in np.flatnonzero(zone):
+        dm.setLabelValue("WeakZone", int(first + cell), 72)
+    mesh.write(str(folder / "mesh.h5"), petsc_format=True)
+    path = folder / "mesh.vtu"
+    mesh.vtk(str(path))
+    volume = pv.read(path)
+    assert np.array_equal(volume.points, mesh.X.coords)
+    volume.cell_data["Band"] = band.astype(np.uint8)
+    volume.cell_data["WeakZone"] = zone.astype(np.uint8)
+    quality = volume.cell_quality("scaled_jacobian")["scaled_jacobian"]
+    assert quality.min() > 0
+    volume.cell_data["ScaledJacobian"] = quality
+    volume.save(path)
+    print(f"{volume.n_cells:,} tetrahedra, minimum scaled Jacobian {quality.min():.6f}")
+
+    # Measure the separation of opposite ribbon nodes along the local slab normal.
+    normal = np.cross(*np.gradient(sheet, axis=(0, 1)))
+    normal /= np.linalg.norm(normal, axis=2, keepdims=True)
+    tree = cKDTree(volume.points)
+    rails = []
+    for shift in (-2.5, 0, 2.5):
+        distance, ids = tree.query(sheet + shift * normal / R)
+        assert distance.max() < 1e-12
+        rails.append(volume.points[ids])
+    width = R * np.linalg.norm(rails[2] - rails[0], axis=2)
+    np.testing.assert_allclose(width, 5, rtol=1e-10)
+    print(f"Thickness at {width.size} grid nodes: {width.min():.6f}–{width.max():.6f} km")
+
+    # Cut through the mesh slightly north of the centre row to avoid slicing along edges.
+    slab = vis.labelled_facets_to_pv_mesh(mesh, "Slab")
+    origin = sheet[10, 10] + north / R
+    weak = volume.extract_cells(zone)
+    weak.save(folder / "weak_zone.vtu")
+    cut = volume.slice(normal=north, origin=origin)
+    trace = slab.slice(normal=north, origin=origin)
+    orange = dict(color="#ee7734", edge_color="#8a3212", show_edges=True, lighting=False)
+    with view(folder / "ribbon", direction=0.4*east - north + 0.95*up) as plot:
+        plot.add_mesh(cut, **mesh_style)
+        plot.add_mesh(weak, **orange)
+        plot.add_text("Sumatra  /  5 km weak zone", font_size=15, color="#19354c")
+
+    # Show the true cross-section at equal horizontal and vertical scales.
+    with view(folder / "section", direction=-north) as plot:
+        for axis, km in [(east, 74), (-east, 74), (up, 62), (-up, 44)]:
+            cut = cut.clip(normal=axis, origin=origin + km * axis / R)
+        inside = cut.cell_data["WeakZone"].astype(bool)
+        plot.add_mesh(cut.extract_cells(~inside), **mesh_style)
+        plot.add_mesh(cut.extract_cells(inside), **orange)
+        plot.add_mesh(trace, color="#102945", line_width=4)
+        plot.add_text("East–west section  /  Slab2 in navy", font_size=15, color="#19354c")
+        plot.add_ruler(origin - 67*east/R - 33*up/R, origin - 17*east/R - 33*up/R,
+                       label_format="%.0f", scale=R, title="km", label_color="#17354c",
+                       tick_color="#17354c", number_labels=3)
+    return mesh
+
+
+if __name__ == "__main__" and "--ribbon" in sys.argv:
+    sumatra_ribbon()
+    raise SystemExit
 
 
 # %% [markdown]
