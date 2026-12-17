@@ -18,8 +18,7 @@ DEPTH = Path("data/PlateTectonicsTools/Slab2_AComprehe/Slab2Distribute_Mar2018/"
 
 
 def test_slab_embedding(tmp_path, monkeypatch):
-    # The test kernel must render without waiting for a window to close.
-    monkeypatch.setenv("PYVISTA_OFF_SCREEN", "true")
+    monkeypatch.delenv("PYVISTA_OFF_SCREEN", raising=False)
     notebook = jupytext.read(SCRIPT, fmt="py:percent")
     source = tmp_path / DEPTH
     source.parent.mkdir(parents=True)
@@ -32,6 +31,13 @@ def test_slab_embedding(tmp_path, monkeypatch):
         np.savetxt(source, grid.reshape(-1, 3), delimiter=",")
 
     NotebookClient(notebook, timeout=180).execute(cwd=str(tmp_path))
+    # Each plotting cell should return an interactive view to the kernel.
+    widgets = [
+        out for cell in notebook.cells for out in cell.get("outputs", [])
+        if "application/vnd.jupyter.widget-view+json" in out.get("data", {})
+    ]
+    assert len(widgets) == 9
+
     output = tmp_path / "output" / "sumatra_slab2_mesh"
     assert (output / "section.png").read_bytes().startswith(b"\x89PNG")
     assert all(item.is_file() for item in output.iterdir())

@@ -20,10 +20,10 @@ pixi shell --as-is -e amr-dev --manifest-path ../uw3_git_gthyagi_latest/underwor
 python meshing_scripts/embed_sumatra_slab2.py
 ```
 
-In VS Code, select the local UW3 kernel for **Run Cell**. Both **Run Cell**
-and **Run Python File** open native PyVista windows. Press **Q** in the
-plot to finish the cell or advance the script. HTML views are also saved
-in `output/sumatra_slab2_mesh/`.
+In VS Code, select the UW3 kernel and use **Run Cell** to interact with
+plots below each cell in the Jupyter Interactive Window. **Run Python File**
+opens separate windows instead. Press **Q** to advance through those plots.
+HTML views are saved in `output/sumatra_slab2_mesh/`.
 
 ## Repository layout
 

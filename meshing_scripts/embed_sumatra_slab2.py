@@ -3,7 +3,7 @@
 #
 # Build a spherical mesh in which the slab surface is a set of shared
 # tetrahedron faces. The slab has no assigned thickness or slip law.
-# Run in order with the UW3 `amr-dev` kernel. Press Q in each plot to continue.
+# Run in order with the UW3 `amr-dev` kernel. Plots appear below each cell.
 
 # %%
 from contextlib import contextmanager
@@ -35,9 +35,9 @@ mesh_style = dict(color="#cfdeeb", show_edges=True, edge_color="#57728a", lighti
 
 @contextmanager
 def view(name):
-    """Save the view and open a native PyVista window, including in VS Code cells."""
+    """Display inline in Jupyter or in a native window from the terminal."""
     path = output / name
-    plot = pv.Plotter(notebook=False, window_size=(1000, 670))
+    plot = pv.Plotter(window_size=(1000, 670))
     try:
         plot.set_background("#f5f8fb")
         yield plot
@@ -48,7 +48,7 @@ def view(name):
             plot.show(title=name, interactive=False, auto_close=False)
         plot.screenshot(path.with_suffix(".png"))
         plot.trame.export_html(path.with_suffix(".html"))
-        plot.show(title=name)
+        plot.show(title=name, jupyter_backend="html" if plot.notebook else None)
     finally:
         plot.close()
 
@@ -127,7 +127,7 @@ background = uw.meshing.RegionalSphericalBox(
     simplex=True, filename=str(output / "background.msh"),
 )
 background.vtk(str(output / "background.vtu"))
-base = vis.mesh_to_pv_mesh(background, jupyter_backend="none")
+base = vis.mesh_to_pv_mesh(background, jupyter_backend="html")
 with view("04_background") as plot:
     plot.add_mesh(base, **mesh_style)
 
@@ -141,7 +141,7 @@ with view("04_background") as plot:
 # %%
 mesh = background.add_conforming_sheet(slab.points, slab.triangles, name="Slab")
 mesh.vtk(str(output / "embedded.vtu"))
-volume = vis.mesh_to_pv_mesh(mesh, jupyter_backend="none")
+volume = vis.mesh_to_pv_mesh(mesh, jupyter_backend="html")
 
 with view("05_cutaway") as plot:
     plot.add_mesh(volume.clip(normal=north, origin=up, invert=False), **mesh_style)
@@ -206,7 +206,7 @@ with view("08_section") as plot:
 
 # %% Compare the mesh with the original slab in kilometres.
 original = surface.slice(normal=north, origin=up)
-plot = pv.Plotter(notebook=False, window_size=(1100, 800))
+plot = pv.Plotter(window_size=(1100, 800))
 for lines, colour, width in [(cross_section.extract_all_edges(), "#8b9eb0", 1),
                              (original, "#b73319", 4)]:
     distance = R * (lines.points @ east)
@@ -222,4 +222,4 @@ plot.show_bounds(xtitle="East (km)", ytitle="Depth (km)", show_zaxis=False,
 if not plot.off_screen:
     plot.show(title="Sumatra section", interactive=False, auto_close=False)
 plot.screenshot(output / "section.png")
-plot.show(title="Sumatra section")
+plot.show(title="Sumatra section", jupyter_backend="html" if plot.notebook else None)
