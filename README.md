@@ -1,10 +1,11 @@
 # Global Plate Tectonics Mesh
 
 [embed_sumatra_slab2.py](meshing_scripts/embed_sumatra_slab2.py) embeds the
-full Sumatra Slab2 surface in a global Underworld3 (UW3) shell extending
-1,000 km below the surface. The script uses a UW3 spherical shell as a
-template, builds tetrahedra around the slab, then imports them into UW3
-with the internal face label `Slab`.
+full Sumatra Slab2 surface in a regional Underworld3 (UW3) spherical shell.
+The UW3 `RegionalSphericalBox` template has corners at 87°E, 16°S and
+138°E, 31°N and extends 1,000 km deep. The script builds tetrahedra
+around the slab and imports them into UW3 with six exterior boundaries
+and the internal face label `Slab`.
 
 **Geometry prototype.** The two radial layers produce elongated cells.
 Refine the volume and check mesh quality before running a flow model.

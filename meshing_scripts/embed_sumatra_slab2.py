@@ -1,7 +1,7 @@
 # %% [markdown]
 # # Embed the full Sumatra Slab2 surface in UW3
 #
-# Use the full 0.05° depth grid to build a global shell with shared
+# Use the full 0.05° depth grid to build a regional spherical shell with shared
 # tetrahedron faces. The slab has no assigned thickness or slip law.
 # Run in order with the UW3 `amr-dev` kernel. Plots appear below each cell.
 
@@ -13,7 +13,7 @@ from pathlib import Path
 import meshio
 import numpy as np
 from scipy.ndimage import distance_transform_edt
-from scipy.spatial import ConvexHull, cKDTree
+from scipy.spatial import Delaunay, cKDTree
 import pyvista as pv
 import underworld3 as uw
 import underworld3.visualisation as vis
@@ -132,15 +132,17 @@ with view("01_sumatra") as plot:
     add_depth(plot, pv.PolyData(points), point_size=3)
 
 # %% [markdown]
-# ## 2. Build the global background
+# ## 2. Build the regional background
 #
-# UW3 provides the coarse spherical shell. The orange points show the footprint
+# UW3 provides the curved regional shell. The orange points show the footprint
 # of the slab projected onto the outer sphere, before depth is applied.
 
 # %%
 inner = 1 - shell_depth / R
-background = uw.meshing.SphericalShell(
-    radiusOuter=1.0, radiusInner=inner, cellSize=0.09,
+background = uw.meshing.RegionalSphericalBox(
+    SWcorner=[87, -16], NEcorner=[138, 31],
+    radiusOuter=1.0, radiusInner=inner,
+    numElementsLon=26, numElementsLat=24, numElementsDepth=5, simplex=True,
     filename=str(output / "background.msh"),
 )
 upper = vis.labelled_facets_to_pv_mesh(background, "Upper")
@@ -153,8 +155,8 @@ with view("02_footprint") as plot:
 # %% [markdown]
 # ## 3. Triangulate the footprint on the sphere
 #
-# Add a transition from the 0.05° grid to the coarse globe outside the slab.
-# The convex hull of the unit directions triangulates the whole sphere.
+# Add a transition from the 0.05° grid to the regional grid outside the slab.
+# A gnomonic projection keeps the four great-circle edges straight.
 # Only triangles inside one original grid cell can carry the Slab label.
 
 # %%
@@ -176,8 +178,19 @@ for step in (2, 4, 8, 16, 32):
 
 tree = cKDTree(directions)
 outside = upper.points[tree.query(upper.points)[0] > np.radians(60 * spacing)]
-globe = np.vstack([directions, *bands, outside])
-shell_faces = ConvexHull(globe).simplices
+region = np.vstack([directions, *bands, outside])
+# Project onto a plane tangent to the equator at the central meridian.
+angle = np.radians(112.5)
+radial = np.array([np.cos(angle), np.sin(angle), 0])
+across = np.array([-np.sin(angle), np.cos(angle), 0])
+xy = np.column_stack((region @ across, region[:, 2])) / (region @ radial)[:, None]
+lo, hi = xy[-len(outside):].min(axis=0), xy[-len(outside):].max(axis=0)
+assert np.all((xy[:-len(outside)] > lo) & (xy[:-len(outside)] < hi))
+# Snap round-off along each straight edge to avoid slivers on the walls.
+for bound in (lo, hi):
+    xy = np.where(np.isclose(xy, bound, atol=1e-10, rtol=0), bound, xy)
+footprint = Delaunay(xy)
+shell_faces = footprint.simplices
 local = shell_faces[(shell_faces < len(points)).all(axis=1)]
 triangles = local[(np.ptp(ij[local], axis=1) <= 1).all(axis=1)]
 assert len(np.unique(triangles)) == len(points)
@@ -195,15 +208,15 @@ with view("03_surface") as plot:
 # taper the intermediate layer to mid-shell depth and leave it unlabelled.
 
 # %%
-extra = globe[len(points):]
+extra = region[len(points):]
 gap, nearest = tree.query(extra)
 weight = np.clip(gap / np.radians(4), 0, 1)
 extra_depth = (1 - weight) * depth[nearest] + weight * shell_depth / 2
 middle = np.vstack([points, extra * (1 - extra_depth[:, None] / R)])
-nodes = np.vstack([globe, middle, inner * globe])
-n = len(globe)
+nodes = np.vstack([region, middle, inner * region])
+n = len(region)
 
-with view("04_global_layer") as plot:
+with view("04_regional_layer") as plot:
     layer = pv.PolyData.from_regular_faces(middle, shell_faces)
     plot.add_mesh(layer, color="#a0b7cd", opacity=0.45)
     plot.add_mesh(surface, color="#ee6733", lighting=False)
@@ -233,14 +246,27 @@ for block in np.array_split(tetra, 20):
 
 
 class Boundary(Enum):
-    Upper = 1
-    Lower = 2
-    Slab = 3
+    Lower = 1
+    Upper = 2
+    South = 3
+    North = 4
+    West = 5
+    East = 6
+    Slab = 7
 
 
-# %% Transfer the three surface labels and one volume to UW3 via Gmsh format.
-facets = np.vstack([shell_faces, shell_faces + 2*n, triangles + n])
-tags = np.repeat([1, 2, 3], [len(shell_faces), len(shell_faces), len(triangles)])
+# %% Label the shell and its four walls using the same diagonals as the prisms.
+surfaces = {Boundary.Upper: shell_faces, Boundary.Lower: shell_faces + 2*n,
+            Boundary.Slab: triangles + n}
+edges = np.sort(footprint.convex_hull, axis=1)
+for side, axis, value in [(Boundary.West, 0, lo[0]), (Boundary.East, 0, hi[0]),
+                          (Boundary.South, 1, lo[1]), (Boundary.North, 1, hi[1])]:
+    i, j = edges[(xy[edges, axis] == value).all(axis=1)].T
+    wall = np.vstack([np.column_stack((i, j, j+n)), np.column_stack((i, i+n, j+n))])
+    surfaces[side] = np.vstack([wall, wall + n])
+
+facets = np.vstack(list(surfaces.values()))
+tags = np.repeat([side.value for side in surfaces], [len(f) for f in surfaces.values()])
 groups = [tags.astype("int32"), np.full(len(tetra), 99999, dtype="int32")]
 names = {b.name: [b.value, 2] for b in Boundary}
 names["Elements"] = [99999, 3]
@@ -257,9 +283,10 @@ mesh = uw.discretisation.Mesh(
 mesh.vtk(str(output / "embedded.vtu"))
 volume = pv.read(output / "embedded.vtu")
 with view("05_cutaway") as plot:
-    plot.add_mesh(volume.slice(normal=up, origin=(0, 0, 0)), **mesh_style)
-    outer = vis.labelled_facets_to_pv_mesh(mesh, "Upper")
-    plot.add_mesh(outer.clip(normal=up, origin=(0, 0, 0)), **mesh_style)
+    # Leave the top and front open so the entire slab is visible.
+    for side in ("Lower", "North", "West", "East"):
+        wall = vis.labelled_facets_to_pv_mesh(mesh, side)
+        plot.add_mesh(wall, **mesh_style)
     plot.add_mesh(surface, color="#ff793f", lighting=False)
 
 # %% [markdown]
@@ -309,13 +336,11 @@ with view("07_saved_mesh", section=True) as plot:
 # %% [markdown]
 # ## 8. Inspect an east–west section near Sumatra
 #
-# Restrict only the section view to the near side of the globe. Compare the
+# Zoom the section to 800 km on either side of the centre. Compare the
 # labelled mesh trace in red with the original slab in the depth plot.
 
 # %%
-cross_section = volume.slice(normal=north, origin=up).clip(
-    normal=up, origin=0.78 * up, invert=False
-)
+cross_section = volume.slice(normal=north, origin=up)
 for side in (east, -east):
     cross_section = cross_section.clip(normal=side, origin=side * 800 / R)
 trace = labelled.slice(normal=north, origin=up)

@@ -67,7 +67,15 @@ def test_slab_embedding(tmp_path, monkeypatch):
     np.testing.assert_allclose(slab.points, expected, rtol=0, atol=1e-12)
     radii = np.linalg.norm(volume.points, axis=1)
     np.testing.assert_allclose([radii.min(), radii.max()], [1 - 1000/6371, 1])
+    x, y, z = volume.points.T
+    longitude = np.degrees(np.arctan2(y, x))
+    np.testing.assert_allclose([longitude.min(), longitude.max()], [87, 138])
     with h5py.File(output / "embedded.h5") as saved:
+        exterior = 0
+        for side in ("Upper", "Lower", "North", "South", "West", "East"):
+            indices = next(iter(saved[f"labels/{side}"].values()))["indices"]
+            assert indices.size > 0
+            exterior += indices.size
         label = next(iter(saved["labels/Slab"].values()))
         assert label["indices"].size == slab.n_cells
 
@@ -84,6 +92,9 @@ def test_slab_embedding(tmp_path, monkeypatch):
     tetra = np.sort(volume.cells_dict[pv.CellType.TETRA].astype(np.int64), axis=1)
     faces = np.concatenate([keys(tetra[:, cols]) for cols in combinations(range(4), 3)])
     faces.sort()
+    # Every exterior triangle occurs once, every internal triangle twice.
+    assert not np.any(faces[:-2] == faces[2:])
+    assert faces.size - 2 * np.count_nonzero(faces[1:] == faces[:-1]) == exterior
     triangles = ids[slab.faces.reshape(-1, 4)[:, 1:]]
     targets = keys(np.sort(triangles, axis=1))
     assert np.unique(targets).size == slab.n_cells
