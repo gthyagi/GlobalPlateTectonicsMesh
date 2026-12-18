@@ -44,6 +44,12 @@ In VS Code, restart the UW3 kernel, set `adaptive_ribbon = True` and run through
 **Full regional weak zone**. Then call `repair_ribbon()` followed by
 `repair_ribbon(exterior=True)`.
 
+For another resolution, append `--spacing 0.05` (or another multiple of 0.05°)
+to all three commands. In VS Code, change `spacing` in the settings cell.
+UW3's `ribbon_background()` selects sizing samples independently of the slab
+triangles. `clearance="auto"` chooses the cavity clearance from edge length
+and ribbon width, retrying a volume mismatch up to twice.
+
 UW3's `place_fault_ribbon(refine_to=0.01)` splits shared edges where the
 predicted scaled Jacobian is too low. New nodes stay on the original triangles.
 The two layers extend ±2.5 km along unit normals. `Slab` (41) labels the

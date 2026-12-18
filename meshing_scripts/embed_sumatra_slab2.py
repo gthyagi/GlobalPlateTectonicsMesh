@@ -26,6 +26,8 @@ if root.name == "meshing_scripts":
 data = root / "data/PlateTectonicsTools/Slab2_AComprehe/Slab2Distribute_Mar2018/Slab2_TXT"
 global_shell = True  # Set False for the smaller regional model.
 spacing = 0.25  # Degrees. Use 0.05 for the original Slab2 grid.
+if "--spacing" in sys.argv:
+    spacing = float(sys.argv[sys.argv.index("--spacing") + 1])
 adaptive_ribbon = "--adaptive-ribbon" in sys.argv
 regional_ribbon = "--regional-ribbon" in sys.argv or adaptive_ribbon
 if regional_ribbon:
@@ -345,8 +347,8 @@ if __name__ == "__main__" and repair_modes.intersection(sys.argv):
 # %% [markdown]
 # ## 1. Read the complete Sumatra model
 #
-# Slab2 records negative depths in km. Select every fifth row and column
-# on the 0.05° grid, retaining the original depths at quarter-degree nodes.
+# Slab2 records negative depths in km. Sample the 0.05° grid at the
+# requested spacing, retaining original coordinates and depths.
 
 # %%
 lon, lat, z = np.loadtxt(data / "sum_slab2_dep_02.23.18.xyz", delimiter=",", unpack=True)
@@ -394,23 +396,32 @@ surface.save(output / "slab.vtk")
 # %%
 directions = points / np.linalg.norm(points, axis=1)[:, None]
 shallow = depth < 128
-tip = triangles[depth[triangles].min(axis=1) < 10]
-centres = directions[tip].mean(axis=1)
-centres /= np.linalg.norm(centres, axis=1)[:, None]
-targets = np.vstack([directions[shallow], centres])
+if adaptive_ribbon:
+    from underworld3.utilities.place_surface import ribbon_background
 
-# Keep the extra samples in the finest three bands along the trench.
-target_depth = np.r_[depth[shallow], np.minimum(depth[tip].mean(axis=1), 10)]
-bands = np.searchsorted([4.5, 7, 10, 16, 26, 48, 90], target_depth)
-sizes = np.array([0.85, 1.1, 1.4, 2.5, 5, 9, 18, 32])[bands]
-if stride > 1:
-    # Scale the trench targets with the coarser slab while limiting mantle sizes.
-    sizes = np.minimum(sizes * 2 * stride, 40)
-if global_shell:
-    # Keep a buffer around the deeper slab as the mesh coarsens into the mantle.
-    targets = np.vstack([targets, points[~shallow]])
-    sizes = np.r_[sizes, np.minimum(110.0, 10 * np.ceil(depth[~shallow] / 30))]
-sizes = np.minimum(sizes, far_size / 2)
+    # UW3 may thin sizing samples while keeping the full slab for extrusion.
+    targets, sizes = ribbon_background(
+        directions, depth, ij, triangles, radius=R, width=5, cell_size=far_size
+    )
+    print(f"{len(targets):,} background targets, minimum edge target {sizes.min():.2f} km")
+else:
+    tip = triangles[depth[triangles].min(axis=1) < 10]
+    centres = directions[tip].mean(axis=1)
+    centres /= np.linalg.norm(centres, axis=1)[:, None]
+    targets = np.vstack([directions[shallow], centres])
+
+    # Keep the extra samples in the finest three bands along the trench.
+    target_depth = np.r_[depth[shallow], np.minimum(depth[tip].mean(axis=1), 10)]
+    bands = np.searchsorted([4.5, 7, 10, 16, 26, 48, 90], target_depth)
+    sizes = np.array([0.85, 1.1, 1.4, 2.5, 5, 9, 18, 32])[bands]
+    if stride > 1:
+        # Scale the trench targets with the coarser slab while limiting mantle sizes.
+        sizes = np.minimum(sizes * 2 * stride, 40)
+    if global_shell:
+        # Keep a buffer around the deeper slab as the mesh coarsens into the mantle.
+        targets = np.vstack([targets, points[~shallow]])
+        sizes = np.r_[sizes, np.minimum(110.0, 10 * np.ceil(depth[~shallow] / 30))]
+    sizes = np.minimum(sizes, far_size / 2)
 
 with view("03_targets") as plot:
     plot.add_mesh(pv.PolyData(targets), scalars=sizes, cmap="viridis", point_size=3,
@@ -482,7 +493,8 @@ if regional_ribbon:
 
     mesh, _, info = place_fault_ribbon(
         refined, points, width=5/R, triangles=triangles, label="Slab",
-        band_label="WeakZone", band_value=72, margin_rings=0, clearance=0.7,
+        band_label="WeakZone", band_value=72, margin_rings=0,
+        clearance="auto" if adaptive_ribbon else 0.7,
         mid_level=False, split=False, verbose=True,
         refine_to=0.01 if adaptive_ribbon else None,
     )
@@ -490,6 +502,7 @@ if regional_ribbon:
     if adaptive_ribbon:
         # Midpoints lie on the sampled surface. Parent IDs trace each new face
         # to the input triangle. UW3 interpolates the original vertex normals.
+        print(f"Clearances tried: {info['clearance_attempts']}")
         sheet, faces = info["sheet_points"], info["sheet_triangles"]
         normal = info["sheet_normals"]
         np.testing.assert_array_equal(sheet[:len(points)], points)
