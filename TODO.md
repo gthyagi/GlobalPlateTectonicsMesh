@@ -25,6 +25,8 @@ mesh cells and leave the Slab2 geometry unchanged.
 - [x] Repair the 24 exterior tetrahedra between the shallow rim and upper boundary at 0.25°. All 220,367 cells passed 0.01 with the ribbon and boundary labels unchanged.
 - [x] Repeat the regional workflow at 0.20°. All 289,073 tetrahedra passed 0.01, including 84,078 ribbon cells.
 - [x] Repair the last exterior cell near 99.67°E, 3.67°S by reusing three interior vertices. Verified the original slab surface, 5 km thickness, boundary labels and checkpoint connectivity.
+- [x] Test the full regional ribbon at 0.15° with `clearance=0.7`. The two repair passes reduced the count below 0.01 from 118 to 5 to 0 across 430,680 final tetrahedra.
+- [x] Test the full regional ribbon at 0.10°. Use `clearance=0.9` in `place_fault_ribbon()` because 0.7 failed volume conservation. The count below 0.01 fell from 98 to 1 to 0 across 812,672 final tetrahedra.
 - [ ] Once mesh quality is verified, assign rheology to `WeakZone` cells and compare the regional Stokes solution with an isotropic baseline.
 
 ## If explicit plate-interface slip becomes a priority
