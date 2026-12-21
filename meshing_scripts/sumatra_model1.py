@@ -2,7 +2,7 @@
 # # Sumatra Model 1 — plate footprints and volumes
 #
 # Run the cells in order with the UW3 amr-dev kernel, on one process.
-# The UW3 surface triangles define the tops of separate radial wedge volumes.
+# The incoming plate and slab share nodes across their crust and mantle layers.
 # These are geometry for later embedding in the regional tetrahedral mesh.
 
 # %%
@@ -14,6 +14,7 @@ import numpy as np
 import pyvista as pv
 import underworld3 as uw
 from matplotlib.path import Path as Polygon
+from scipy.optimize import minimize
 from scipy.sparse import csr_matrix
 from scipy.sparse.csgraph import connected_components
 from scipy.spatial import cKDTree
@@ -68,7 +69,7 @@ radial = xyz(box).mean(axis=0)
 radial /= np.linalg.norm(radial)
 
 
-def show(plot, name, tilt=0, legend=True, direction=None):
+def show(plot, name, tilt=0, legend=True, direction=None, scale=None):
     """Fit each view to the notebook and save a standalone interactive copy."""
     plot.set_background("#f6f8fa")
     if direction is None:
@@ -77,6 +78,8 @@ def show(plot, name, tilt=0, legend=True, direction=None):
     plot.enable_parallel_projection()
     plot.reset_camera()
     plot.camera.zoom(1.23 if legend else 1.02)
+    if scale is not None:
+        plot.camera.parallel_scale = scale
     if not legend:
         plot.camera.SetWindowCenter(0, -0.1)
     if legend:
@@ -145,6 +148,28 @@ print(f"Grid thickness (km): crust {moho.min():.2f}–{moho.max():.2f}, "
       f"lithosphere {lab.min():.2f}–{lab.max():.2f}")
 
 
+# %% Load the paired Slab2 surfaces used in the original Model 1 notebook.
+# Pair by row before clipping. The Moho and LAB are laterally offset
+# from the top, so independently cropped files have different lengths.
+slab_source = source.parents[2] / "slab2_data_mod/sum/sum_lld_files"
+
+
+def slab_samples(layer):
+    return np.loadtxt(slab_source / f"sum_5up_{layer}_lld.txt", delimiter=",")
+
+
+profiles = np.stack([slab_samples(k) for k in
+                     ("top_layer", "bot_layer_-30", "bot_layer_var")], axis=1)
+x, y, z = profiles[:, 0].T
+keep = (x >= 83) & (x <= 124) & (y >= -15) & (y <= 22.5)
+# The deep edge of the archived LAB was clipped independently.
+bx, by, bz = profiles[:, 2].T
+base_limit = bz[(by <= 22.5) & Polygon(box).contains_points(profiles[:, 2, :2])].max()
+profiles = profiles[keep & Polygon(box).contains_points(profiles[:, 0, :2])]
+top_samples = profiles[:, 0]
+print(f"{len(profiles):,} paired slab profiles")
+
+
 # %% Refine the trench and sharp changes in basal depth. The Model 1
 # forearc ends at 22.5°N, where the shallow surface meets the flat base.
 basal_ring = read_outline("up_plate_bot_bd")
@@ -152,7 +177,9 @@ contour = np.array([p for p in basal_ring if tuple(p) not in wall])
 neighbors = cKDTree(age_xy).query(age_xy[continental], k=9)[1]
 margin = age_xy[continental][~continental[neighbors].all(axis=1)]
 north = np.linspace([91.8, 22.5], [95.5, 22.5], 48)
-targets = np.vstack((trench, contour, margin, north))
+# Resolve the downdip end on the surface triangulation as well.
+deep_targets = top_samples[top_samples[:, 2] > 75, :2][::3]
+targets = np.vstack((trench, contour, margin, north, deep_targets))
 # The input corners already include the rotation of the original model.
 with TemporaryDirectory() as work:
     mesh = uw.meshing.RegionalSphericalBox(
@@ -466,3 +493,415 @@ for z in (0, -30, -90, -130):
 plot.set_scale(zscale=2)
 plot.add_text("SW   /   Sumatra, 2°S   /   NE       Vertical scale ×2", font_size=14, color="#253b51")
 show(plot, "plate_section", direction=(0, -1, 0))
+
+
+# %% Select the slab footprint on the same triangulation as the upper plate.
+# Share all three incoming-plate horizons along the trench, including its
+# two wall endpoints. Use the original surface vertex IDs for the join.
+oc_nodes, up_nodes = [np.unique(surface.regular_faces[surface["Plate"] == k]) for k in (1, 2)]
+seam, ocean_join, upper_join = np.intersect1d(oc_nodes, up_nodes, return_indices=True)
+assert len(seam) == line.n_points
+tree = cKDTree(top_samples[:, :2])
+uf = overriding_plate.regular_faces
+distance, nearest = tree.query(up_xy)
+on_seam = np.isin(np.arange(len(up_xy)), upper_join)
+# Keep the sampled slab and the forearc, with one row of triangles at the rim.
+selected = ((distance < 0.045) | on_seam)[uf].any(axis=1)
+selected &= (up_xy[uf, 1].mean(axis=1) <= 22.5) | on_seam[uf].any(axis=1)
+selected[selected] = connected_patch(uf[selected])
+
+
+# Fill pinches where adjacent lobes of the footprint touch only at a vertex.
+def boundary_edges(faces):
+    sides = faces[:, [[0, 1], [1, 2], [2, 0]]].reshape(-1, 2)
+    unique, count = np.unique(np.sort(sides, axis=1), return_counts=True, axis=0)
+    assert count.max() == 2
+    return unique[count == 1]
+
+
+while True:
+    rim, counts = np.unique(boundary_edges(uf[selected]), return_counts=True)
+    if counts.max() == 2:
+        break
+    selected |= np.isin(uf, rim[counts > 2]).any(axis=1)
+assert counts.max() == 2
+ids, inverse = np.unique(uf[selected].ravel(), return_inverse=True)
+sf = inverse.reshape(-1, 3)
+join = np.searchsorted(ids, upper_join)
+assert np.array_equal(ids[join], upper_join)
+print(f"{len(sf):,} slab columns and {len(join):,} shared trench nodes per horizon")
+
+# %% Reconstruct dipping columns, retaining the original normal offsets.
+# Sample across several neighbours to avoid stairs in the steep slab.
+slab_ll = up_xy[ids]
+dist, ix = tree.query(slab_ll, k=8)
+w = 1 / np.maximum(dist, 1.0e-6) ** 2
+w /= w.sum(axis=1, keepdims=True)
+sampled = np.einsum("ij,ijkl->ikl", w, profiles[ix])
+offset = sampled[:, 1:] - sampled[:, :1]
+roof = np.maximum(sampled[:, 0, 2], up_depth[ids])
+roof[up_depth[ids] < 90] = up_depth[ids][up_depth[ids] < 90]
+# Avoid a vertical 90 km step at the cropped northern trench tip.
+# Taper both sides of the contact over the first few surface elements.
+separation = (
+    R * cKDTree(overriding_plate.points[upper_join] / R).query(overriding_plate.points / R)[0]
+)
+up_depth = np.minimum(up_depth, 3 * separation)
+roof = np.minimum(roof, 3 * separation[ids])
+roof[join] = 0
+direction = overriding_plate.points[ids] / R
+slab_top = direction * (R - roof[:, None])
+
+# Fade the lateral shift into the vertical incoming columns at the trench
+# and keep side-wall nodes on their original radial lines.
+wall_frame = np.array([se - sw, nw - sw])
+uv = (slab_ll - sw) @ np.linalg.inv(wall_frame)
+reach = np.min(np.minimum(uv, 1 - uv) * np.linalg.norm(wall_frame, axis=1), axis=1)
+near = cKDTree(slab_ll[join]).query(slab_ll)[0]
+blend = np.clip(near / 1.5, 0, 1)
+thickness = np.linalg.norm(offset * [110, 110, 1], axis=2)
+thickness[join, 0] = 30
+thickness[join, 1] = R - np.linalg.norm(mantle_lid.points[ocean_join], axis=1)
+if np.dot(overriding_plate.cell_normals[selected][0], direction[sf[0, 0]]) < 0:
+    sf = sf[:, ::-1]
+
+
+def shifted_columns(scale):
+    levels = [slab_top]
+    for j in range(2):
+        shift = offset[:, j, :2] * scale[:, None]
+        wall_shift = shift @ np.linalg.inv(wall_frame)
+        taper = np.clip(np.minimum(uv, 1 - uv) * np.linalg.norm(wall_frame, axis=1) / 1.65, 0, 1)
+        # Where the deep tip ends inside the box, retain the inward dip.
+        inward = wall_shift * (uv - 0.5) < 0
+        taper = np.maximum(taper, inward * np.clip((roof[:, None] - 350) / 200, 0, 1))
+        shift = (wall_shift * taper) @ wall_frame
+        vertical = np.sqrt(np.maximum(thickness[:, j] ** 2 - (shift**2).sum(1) * 110**2, 0))
+        # Restrict the tip to the observed basal extent before local repair.
+        if j == 1:
+            vertical = np.minimum(vertical, base_limit - roof)
+        levels.append(xyz(slab_ll + shift) * (R - roof - vertical)[:, None])
+    return levels
+
+
+def wedge_block(faces, top, bottom):
+    cells = np.column_stack((faces, faces + len(bottom)))
+    return pv.UnstructuredGrid({pv.CellType.WEDGE: cells}, np.vstack((bottom, top)))
+
+
+def jacobians(levels):
+    return np.minimum.reduce(
+        [
+            wedge_block(sf, a, b).cell_quality("scaled_jacobian")["scaled_jacobian"]
+            for a, b in zip(levels, levels[1:])
+        ]
+    )
+
+
+levels = shifted_columns(blend)
+# %% Keep the top and the shared trench fixed while untangling local folds.
+# The wedge Jacobian is linear across each triangular section and quadratic
+# through its thickness. Bound its three Bernstein coefficients at each corner.
+
+
+def determinants(layers, faces, derivative=False):
+    top, base = layers[:, faces]
+    u = top[:, 1] - top[:, 0]
+    v = top[:, 2] - top[:, 0]
+    a = base[:, 1] - base[:, 0]
+    b = base[:, 2] - base[:, 0]
+    height = top - base
+    normals = np.stack(
+        [np.cross(u, v), (np.cross(u, b) + np.cross(a, v)) / 2, np.cross(a, b)], axis=1
+    )
+    det = normals @ height.transpose(0, 2, 1)
+    if not derivative:
+        return det
+    return det, normals, height, u, v, a, b
+
+
+def untangle(levels):
+    start = np.array(levels)
+    repaired = start.copy()
+    # Use local face area times column length as a fixed volume scale.
+    scales = []
+    for top, base in zip(start, start[1:]):
+        a, b, c = top[sf].transpose(1, 0, 2)
+        area = np.linalg.norm(np.cross(b - a, c - a), axis=1)
+        scales.append(area * np.linalg.norm((top - base)[sf], axis=2).mean(axis=1))
+    scales = np.array(scales)
+    for step in range(9):
+        ratio = (
+            np.array([determinants(repaired[j : j + 2], sf).min(axis=(1, 2)) for j in range(2)])
+            / scales
+        )
+        quality = jacobians(repaired)
+        bad = (ratio.min(axis=0) < 0.008) | (quality < 0.01)
+        print(f"Pass {step}: {bad.sum()} columns below the quality targets")
+        if step:
+            scales[:, bad] *= 1.4
+        if not bad.any():
+            return repaired
+        active = np.unique(sf[bad])
+        for _ in range(1 + step):
+            active = np.unique(sf[np.isin(sf, active).any(axis=1)])
+        free = active[~fixed[active]]
+        mask = np.isin(sf, free).any(axis=1)
+        faces = sf[mask]
+
+        def objective(delta):
+            delta = delta.reshape(2, -1, 3)
+            repaired[1:, free] = start[1:, free] + delta
+            cost = 0.5 * (delta**2).sum()
+            gradient = np.zeros_like(repaired)
+            # Penalise changes in crustal thickness while resolving folds.
+            h = repaired[1, free] - repaired[0, free]
+            length = np.linalg.norm(h, axis=1)
+            diff = length - np.linalg.norm(start[1, free] - start[0, free], axis=1)
+            cost += 20 * np.dot(diff, diff)
+            gradient[1, free] += 40 * (diff / length)[:, None] * h
+            for j in range(2):
+                det, normals, height, u, v, a, b = determinants(repaired[j : j + 2], faces, True)
+                scale = scales[j, mask, None, None]
+                margin = det / scale - 0.055
+                failed = (margin < 0).any(axis=(1, 2))
+                penalty = np.minimum(margin[failed], 0)
+                weight = 1.0e5
+                cost += 0.5 * weight * (penalty**2).sum()
+                coeff = weight * penalty / scale[failed]
+                gn = coeff @ height[failed]
+                gh = coeff.transpose(0, 2, 1) @ normals[failed]
+                n, m, k = gn.transpose(1, 0, 2)
+                du = np.cross(v[failed], n) + np.cross(b[failed], m) / 2
+                dv = np.cross(n, u[failed]) + np.cross(m, a[failed]) / 2
+                da = np.cross(b[failed], k) + np.cross(v[failed], m) / 2
+                db = np.cross(k, a[failed]) + np.cross(m, u[failed]) / 2
+                np.add.at(gradient[j], faces[failed], gh + np.stack([-du - dv, du, dv], axis=1))
+                np.add.at(
+                    gradient[j + 1], faces[failed], -gh + np.stack([-da - db, da, db], axis=1)
+                )
+            return cost, (gradient[1:, free] + delta).ravel()
+
+        result = minimize(
+            objective,
+            (repaired - start)[1:, free].ravel(),
+            jac=True,
+            method="L-BFGS-B",
+            options={"maxiter": 400},
+        )
+        objective(result.x)
+    raise RuntimeError("Slab quality targets not reached")
+
+
+fixed = (near < 1.0e-6) | (reach < 1.0e-5)
+levels = untangle(levels)
+q = jacobians(levels)
+assert q.min() >= 0.01
+print(f"Minimum slab scaled Jacobian {q.min():.5f}")
+column_length = np.linalg.norm(levels[1] - levels[0], axis=1)
+print("Crust column length in km (min, median, max)", np.percentile(column_length, [0, 50, 100]))
+
+
+# %% Fit the upper plate to the dipping contact.
+# Taper the overriding plate to zero on the shared edge. A prism with
+# one or two collapsed columns becomes a pyramid or tetrahedron.
+def taper_upper():
+    t = uf.copy()
+    if np.dot(overriding_plate.cell_normals[0], overriding_plate.points[t[0, 0]]) < 0:
+        t = t[:, ::-1]
+    collapse = on_seam[t].sum(axis=1)
+    n = len(up_xy)
+    bottom = overriding_plate.points * (1 - up_depth[:, None] / R)
+    top = overriding_plate.points
+    t0 = t[collapse == 0]
+
+    def rotate_faces(faces, first):
+        order = (first[faces].argmax(1)[:, None] + np.arange(3)) % 3
+        return np.take_along_axis(faces, order, axis=1).T
+
+    i, j, k = rotate_faces(t[collapse == 1], on_seam)
+    a, b, c = rotate_faces(t[collapse == 2], ~on_seam)
+    # Three collapsed columns have no volume at the trench.
+    cells = {
+        pv.CellType.WEDGE: np.column_stack((t0, t0 + n)),
+        pv.CellType.PYRAMID: np.column_stack((j, j + n, k + n, k, i + n)),
+        pv.CellType.TETRA: np.column_stack((a, b + n, c + n, a + n)),
+    }
+    cap = pv.UnstructuredGrid(cells, np.vstack((bottom, top))).remove_unused_points()
+    return cap
+
+
+cap = taper_upper()
+skin = cap.extract_surface(algorithm="dataset_surface")
+assert skin.is_manifold and cap.compute_cell_sizes()["Volume"].min() > 0
+assert cap.cell_quality("scaled_jacobian")["scaled_jacobian"].min() > 0
+assert np.all(roof >= up_depth[ids] - 1.0e-8)
+cap.save(output / "upper_plate_tapered.vtu")
+
+
+# %% Connect the three horizons by index. The two crustal volumes share
+# their vertical end faces, as do the two lithospheric mantle volumes.
+n_oc_nodes = incoming.n_points
+ocean_levels = np.array(
+    [crust.points[n_oc_nodes:], crust.points[:n_oc_nodes], mantle_lid.points[:n_oc_nodes]]
+)
+np.testing.assert_allclose(levels[:, join], ocean_levels[:, ocean_join], atol=1e-8, rtol=0)
+levels[:, join] = ocean_levels[:, ocean_join]
+interior = np.setdiff1d(np.arange(len(ids)), join)
+slab_ids = np.empty(len(ids), dtype=int)
+slab_ids[join] = ocean_join
+slab_ids[interior] = n_oc_nodes + np.arange(len(interior))
+horizons = np.concatenate((ocean_levels, levels[:, interior]), axis=1)
+stride = horizons.shape[1]
+oc_faces = crust.cells_dict[pv.CellType.WEDGE][:, :3]
+joined_faces = np.vstack((oc_faces, slab_ids[sf]))
+assert connected_patch(joined_faces).all()
+
+
+# Each interior edge in the original trench must appear on both sides.
+def join_edges(faces):
+    rim = boundary_edges(faces)
+    return rim[np.isin(rim, ocean_join).all(axis=1)]
+
+
+shared = join_edges(oc_faces)
+np.testing.assert_array_equal(shared, join_edges(slab_ids[sf]))
+assert len(shared) == line.n_cells
+cells = np.column_stack((joined_faces + stride, joined_faces))
+plate = pv.UnstructuredGrid(
+    {pv.CellType.WEDGE: np.vstack((cells, cells + stride))}, horizons.reshape(-1, 3)
+)
+plate.cell_data["Layer"] = np.repeat([1, 2], len(joined_faces))
+plate.cell_data["Subducted"] = np.tile(np.arange(len(joined_faces)) >= len(oc_faces), 2).astype(int)
+plate.point_data["Depth (km)"] = R - np.linalg.norm(plate.points, axis=1)
+plate.cell_data["Scaled Jacobian"] = plate.cell_quality("scaled_jacobian")["scaled_jacobian"]
+assert plate.cell_data["Scaled Jacobian"].min() >= 0.01
+assert plate.extract_surface(algorithm="dataset_surface").is_manifold
+assert plate.connectivity()["RegionId"].max() == 0
+plate.save(output / "connected_plate.vtu")
+print(f"{plate.n_cells:,} wedges, {2*len(shared):,} shared trench faces")
+for code, name in [(1, "slab_crust"), (2, "slab_mantle")]:
+    part = plate.extract_cells((plate["Layer"] == code) & (plate["Subducted"] == 1))
+    assert part.extract_surface(algorithm="dataset_surface").is_manifold
+    part.save(output / f"{name}.vtu")
+
+
+# %% Check all three horizons in the original geographic frame. Compare
+# archive points to triangles and mesh vertices to their nearest sample.
+files = ["sum_5up_top_layer_surface", "sum_crustal_volume", "sum_litho_volume"]
+slab_surfaces = [pv.PolyData.from_regular_faces(level, sf) for level in levels]
+for a, b in [(0, 1), (1, 2), (0, 2)]:
+    assert slab_surfaces[a].collision(slab_surfaces[b])[1] == 0
+residuals = []
+with (output / "slab_errors.csv").open("w") as report:
+    print(
+        "surface,samples,mean_km,p95_km,max_km,peak_lon,peak_lat,node_to_sample_p95_km,"
+        "node_to_sample_max_km",
+        file=report,
+    )
+    for name, file, layer in zip(("Top", "Moho", "LAB"), files, levels):
+        ll, dep = archived_surface(file)
+        if file.endswith("volume"):
+            # The top is repeated first in both archived volume files.
+            ll, dep = ll[len(profiles) :], dep[len(profiles) :]
+        ref = xyz(ll) * (R - dep[:, None])
+        base = pv.PolyData.from_regular_faces(layer, sf)
+        _, close = base.find_closest_cell(ref, return_closest_point=True)
+        errors = np.linalg.norm(close - ref, axis=1)
+        reverse = cKDTree(ref).query(layer)[0]
+        assert np.isfinite(errors).all() and np.isfinite(reverse).all()
+        p95 = np.percentile(errors, 95)
+        print(
+            name,
+            len(errors),
+            errors.mean(),
+            p95,
+            errors.max(),
+            *ll[errors.argmax()],
+            np.percentile(reverse, 95),
+            reverse.max(),
+            sep=",",
+            file=report,
+        )
+        print(f"{name}: mean {errors.mean():.2f}, p95 {p95:.2f}, max {errors.max():.2f} km")
+        residuals.append((ref, errors))
+        print(f"Mesh node to nearest {name} sample: maximum {reverse.max():.2f} km")
+
+
+# %% Locate deviations at the clipped edges and the deep tip.
+plot = pv.Plotter(window_size=(1100, 880))
+points_ref, error_lab = residuals[-1]
+plot.add_points(
+    points_ref,
+    scalars=error_lab,
+    point_size=4,
+    cmap="inferno_r",
+    scalar_bar_args=dict(title="Slab LAB misfit (km)", color="#253b51", fmt="%.1f"),
+)
+show(plot, "slab_misfit", legend=False)
+
+
+# %% Inspect the connected plate with the overriding plate hidden.
+plot = pv.Plotter(window_size=(1100, 880))
+for layer, color, name in zip((1, 2), colors, ("Crust", "Lithospheric mantle")):
+    part = plate.extract_cells(plate["Layer"] == layer)
+    plot.add_mesh(
+        part.extract_surface(algorithm="dataset_surface"), color=color, label=name, ambient=0.38
+    )
+plot.add_mesh(line, color=trench_color, line_width=4, label="Sunda trench")
+show(plot, "connected_plate", direction=radial + np.array([0, 0, 3]))
+
+
+# %% Inspect the slab top and the depth reached along the Sunda margin.
+plot = pv.Plotter(window_size=(1100, 880))
+top = pv.PolyData.from_regular_faces(levels[0], sf)
+top["Depth (km)"] = np.maximum(R - np.linalg.norm(top.points, axis=1), 0)
+plot.add_mesh(
+    top,
+    scalars="Depth (km)",
+    cmap="viridis_r",
+    lighting=False,
+    scalar_bar_args=dict(color="#253b51", fmt="%.0f"),
+)
+plot.add_mesh(line, color=trench_color, line_width=3)
+show(plot, "slab_depth", legend=False)
+
+
+# %% Slice the connected bodies across Sumatra and Java at true scale.
+def plate_section(latitude, name):
+    centre = xyz(trench)[np.argmin(np.abs(trench[:, 1] - latitude))]
+    east = np.cross([0, 0, 1], centre)
+    east /= np.linalg.norm(east)
+    north = np.cross(centre, east)
+    axis = (east + north) / np.sqrt(2) if latitude == -2 else north
+    plane = np.cross(centre, axis)
+    plot = pv.Plotter(window_size=(1100, 880))
+    for body, color, label in zip(
+        (plate.extract_cells(plate["Layer"] == 1), plate.extract_cells(plate["Layer"] == 2), cap),
+        colors,
+        ("Crust", "Lithospheric mantle", "Upper plate"),
+    ):
+        cut = body.slice(normal=plane, origin=centre * R)
+        coords = cut.points
+        distance = R * np.arctan2(coords @ axis, coords @ centre)
+        cut.points = np.column_stack(
+            (distance, np.zeros(len(coords)), np.linalg.norm(coords, axis=1) - R)
+        )
+        window = cut.clip_box(bounds=(-350, 750, -1, 1, -750, 1), invert=False)
+        plot.add_mesh(window, color=color, label=label, lighting=False)
+    for depth in (0, 90, 300, 660):
+        plot.add_point_labels(
+            [[-440.0, 0.0, -depth]],
+            [f"{depth} km"],
+            show_points=False,
+            shape=None,
+            font_size=16,
+            text_color="#253b51",
+            always_visible=True,
+        )
+    plot.add_text(f"{name}    /    No vertical exaggeration", font_size=14, color="#253b51")
+    show(plot, name.lower() + "_slab_section", direction=(0, -1, 0), scale=580)
+
+
+plate_section(-2, "Sumatra")
+plate_section(-11, "Java")
