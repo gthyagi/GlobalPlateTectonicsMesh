@@ -1,10 +1,37 @@
 # Global Plate Tectonics Mesh
 
-[embed_sumatra_slab2.py](meshing_scripts/embed_sumatra_slab2.py) embeds the
-[Sumatra Slab2 grid](data/README.md) as an internal surface in a global mantle shell (3,480–6,371 km).
-For faster tests, the script samples the original 0.05° grid at 0.25° (4,601 points).
-Set `spacing = 0.05` for full resolution. The test mesh uses coarser trench
-refinement and UW3's `fixed_wall=True` to preserve the outer surface during embedding.
+## What problem are we solving?
+
+How can we represent a curved subduction interface as a **5 km weak zone**
+in an Underworld3 (UW3) mantle mesh? Slab2 gives us a surface, but assigning
+a lower viscosity requires a volume of cells. The mesh must follow the slab near the
+trench without moving the outer boundaries or distorting the tetrahedra.
+Farther away, larger cells keep the computational cost down.
+
+We test this on the [Sumatra subduction zone](todo_sumatra.md) before extending
+the workflow to the [Indo-Australian plate](todo_indo_aus.md).
+
+## How can we represent the interface?
+
+| Approach | How it works | Status |
+| --- | --- | --- |
+| **Finite-width weak zone** | `place_fault_ribbon()` builds two layers of tetrahedra extending 2.5 km along the local normal on either side of the Slab2 surface. | Primary approach. The regional mesh labels the cells `WeakZone`. |
+| Conforming surface | `add_conforming_sheet()` embeds the surface as shared faces labelled `Slab`. Weakening the adjacent cells would give a width that varies with mesh resolution. | Surface implemented. Adjacent-cell weakening remains untested. |
+| Split-node fault | `add_fault()` duplicates interface nodes so the two sides can slip relative to each other. | Alternative for explicit slip. Requires a slip law and validation on Sumatra. |
+
+The scripts label the zone but do not yet assign a lower viscosity. The next
+step is to compare plate coupling with and without weakening in a Stokes model.
+
+## Which datasets do we use?
+
+The only required geological input is the **USGS Slab2 Sumatra depth grid**
+(March 2018), `sum_slab2_dep_02.23.18.xyz`. It gives longitude and latitude in
+degrees and signed depth in kilometres. The native 0.05° grid has 115,512 valid samples.
+The default 0.25° test uses 4,601. We prescribe the 5 km interface width
+independently of the Slab2 slab thickness data.
+
+The [data guide](data/README.md) covers local setup and optional datasets.
+Trench lines and plate polygons are candidates for the plate-wide model.
 
 ## Run
 
