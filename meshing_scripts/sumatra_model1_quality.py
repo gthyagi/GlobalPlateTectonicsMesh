@@ -481,8 +481,78 @@ for depth in (1, 2):
         cells, r, q = converge_reconnections(points, cells, r, q, previous)
         del previous
 
+# %% Measure both sides of each layer and let MMGS suggest local surface density.
+if str(root / "meshing_scripts") in sys.path:
+    import _model1_adaptive as adaptive
+else:
+    from meshing_scripts import _model1_adaptive as adaptive
+
+out = base / "quality" / "bounded" / "adaptive"
+out.mkdir(parents=True, exist_ok=True)
+metric = adaptive.measure(points, cells, r, q, tri, pairs, labels, out)
+if metric is not None:
+    size, hot, spacing = metric
+    suggested = adaptive.propose(points, tri, labels, size, hot, out)
+
+# %% Regenerate cavities with Gmsh and compare MMG3D on the worst stars.
+if metric is not None:
+    points, cells, r = adaptive.cavities(points, cells, r, q, tri, size, out)
+    q = _scores(points, cells)
+    print("After cavity trials", summary(q))
+
+# %% Refine shared contacts and regenerate the two adjoining volume patches.
+if metric is not None:
+    old_faces = tri
+    points, cells, r, tri, source = adaptive.refine_contacts(
+        points, cells, r, q, tri, suggested, curves, out
+    )
+    points, cells, tri, curves, original = adaptive.compact(
+        points, cells, tri, curves, original, old_faces, source
+    )
+    pairs = pairs[source]
+    parent = parent[source]
+    labels = {key: v[source] for key, v in labels.items()}
+    np.testing.assert_array_equal(supports(cells, r, tri, len(points)), pairs)
+    q = _scores(points, cells)
+    print("After shared splits", summary(q))
+    points, q = focus_quality(points, cells, tri, pairs, q, original)
+
+# %% Recheck newly exposed free vertices. Stop when the failure count stalls.
+if metric is not None:
+    from itertools import count
+
+    visited = set()
+    for iteration in count(1):
+        if (q > 0.2).all():
+            break
+        work = out / f"pass_{iteration}"
+        work.mkdir(exist_ok=True)
+        size = np.full(len(points), np.inf)
+        np.minimum.at(
+            size,
+            tri,
+            np.linalg.norm(points[tri] - points[tri[:, [1, 2, 0]]], axis=2).mean(1)[:, None],
+        )
+        y, tags, regions = adaptive.cavities(
+            points, cells, r, q, tri, size, work, visited if iteration >= 4 else None
+        )
+        trial = _scores(y, tags)
+        print("Gmsh repeat", iteration, summary(trial))
+        if (trial <= 0.2).sum() >= (q <= 0.2).sum():
+            break
+        points, cells, tri, curves, original = adaptive.compact(
+            y, tags, tri, curves, original, tri, np.arange(len(tri))
+        )
+        r, q = regions, trial
+
 # %% Verify topology after reconnection and report cumulative displacement.
 np.testing.assert_array_equal(supports(cells, r, tri, len(points)), pairs)
+surface_edges = edge_keys(tri[:, [[0, 1], [1, 2], [2, 0]]].reshape(-1, 2))
+for edges in curves.values():
+    assert np.isin(edge_keys(edges), surface_edges).all()
+for key, mask in labels.items():
+    np.testing.assert_array_equal(mask, surface[key][parent].astype(bool))
+np.testing.assert_allclose(np.bincount(parent, area(original, tri)), area0, rtol=1e-9)
 displacement = np.linalg.norm(points - original, axis=1)
 geological_ids = np.unique(tri)
 outer_ids = np.unique(tri[pairs[:, 1] == 0])
@@ -526,17 +596,7 @@ np.testing.assert_allclose(qv, q, atol=1e-11)
 
 
 # Intermediate smoothing floors do not qualify a mesh for export.
-def quality_failures(surface_scores, volume_scores):
-    failures = {}
-    for name, values in (("surface", surface_scores), ("volume", volume_scores)):
-        values = np.asarray(values)
-        if not values.size:
-            raise ValueError(f"Missing {name} quality data")
-        failures[name] = int(np.count_nonzero(~np.isfinite(values) | (values <= 0.2)))
-    return failures
-
-
-failures = quality_failures(qs, qv)
+failures = adaptive.quality_failures(qs, qv)
 
 
 def volumes(g):
@@ -570,6 +630,8 @@ np.savetxt(
     fmt=["%d", "%d", "%.12g", "%.8f", "%.8f", "%.8f"],
 )
 print("Quality checks", failures)
+if failures["volume"]:
+    adaptive.measure(points, cells, r, qv, tri, pairs, labels, out, "remaining_interfaces.csv")
 (out / "comparison.json").write_text(json.dumps(report, indent=2))
 
 
@@ -671,7 +733,9 @@ def compare_quality(detail=False):
     name = "contact" if detail else "quality"
     title = "#132f46"
     if detail:
-        changed = np.flatnonzero(np.bincount(skin["ParentFace"]) > 1)
+        changed = np.flatnonzero(
+            (np.bincount(skin["ParentFace"]) > 1) & (surface["UpperPlateBase"] == 1)
+        )
         a, b, c = grid.points[[60335, 55002, 55000]]
         centre = (a + b) / 2
         direction = np.cross(b - a, c - a)
@@ -777,16 +841,7 @@ compare_quality(detail=True)
 
 
 # %% Export only after both quality checks pass.
-def require_quality(qs, qv):
-    failed = quality_failures(qs, qv)
-    if any(failed.values()):
-        raise RuntimeError(
-            f"Rejected mesh. Scaled Jacobian must exceed 0.2 everywhere. "
-            f"Failing triangles {failed['surface']}, failing tetrahedra {failed['volume']}."
-        )
-
-
-require_quality(skin["scaled_jacobian"], volume["scaled_jacobian"])
+adaptive.require_quality(skin["scaled_jacobian"], volume["scaled_jacobian"])
 volume.save(out / "volume.vtu")
 skin.save(out / "surfaces.vtp")
 
@@ -800,6 +855,7 @@ import h5py
 
 with h5py.File(base / "volume.h5") as original, h5py.File(out / "volume.h5") as repaired:
     assert set(original["labels"]) == set(repaired["labels"])
-    for key in ("SundaTrench/1", "Megathrust/16"):
+    assert len(repaired["labels/Megathrust/16/indices"]) == labels["Megathrust"].sum()
+    for key in ("SundaTrench/1", "SlabEdge/1", "SlabTip/1"):
         path = f"labels/{key}/indices"
         assert len(original[path]) == len(repaired[path])
