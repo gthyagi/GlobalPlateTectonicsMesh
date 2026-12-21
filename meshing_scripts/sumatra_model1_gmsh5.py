@@ -470,20 +470,78 @@ def poly(p, f):
     return pv.PolyData.from_regular_faces(p[ids], ind.reshape(-1, 3))
 
 
-horizons = dict(
-    OceanicMoho=(oc_m, ocean_faces),
-    OceanicLAB=(oc_b, ocean_faces),
-    UpperPlateBase=(cap, upper_faces),
-    SlabTop=(sl_top, slab_faces),
-    SlabMoho=(sl_m, slab_faces),
-    SlabLAB=(sl_b, slab_faces),
-)
+# %% 3b. Build the three continuous horizons before assigning material patches.
+# The trench is an internal edge chain on the shared footprint. Cutting the
+# face adjacency graph there gives two labels without duplicating seam nodes.
+plate_faces = np.vstack((ocean_faces, slab_faces))
+plate_pairs = {
+    "CrustTop": ("OceanicCrustTop", "SlabCrustTop"),
+    "CrustBottom": ("OceanicCrustBottom", "SlabCrustBottom"),
+    "LithosphereBottom": ("OceanicLithosphereBottom", "SlabLithosphereBottom"),
+}
+
+
+def split_footprint(triangles, trench, size):
+    rows = np.sort(triangles[:, [[0, 1], [1, 2], [2, 0]]].reshape(-1, 2), axis=1)
+    keys = rows[:, 0] * size + rows[:, 1]
+    a, b = np.sort(trench, axis=1).T
+    cut = a * size + b
+    keep = ~np.isin(keys, cut)
+    _, inv = np.unique(keys[keep], return_inverse=True)
+    incidence = csr_matrix(
+        (np.ones(keep.sum()), (np.repeat(np.arange(len(triangles)), 3)[keep], inv.ravel()))
+    )
+    count, part = connected_components(incidence @ incidence.T, directed=False)
+    if count != 2 or (~keep).sum() != 2 * len(cut):
+        raise ValueError("The trench must split one plate footprint into two patches")
+    incoming = part == part[0]
+    shared = boundary_set(triangles[incoming]) & boundary_set(triangles[~incoming])
+    if shared != set(map(tuple, np.sort(trench, axis=1))):
+        raise ValueError("Unexpected plate boundary")
+    return incoming
+
+
+def continuous_layers():
+    # Each column owns one point per horizon, including along the trench.
+    incoming = np.stack((top, oc_m, oc_b))
+    dipping = np.stack((sl_top, sl_m, sl_b))
+    np.testing.assert_array_equal(incoming[:, seam], dipping[:, seam])
+    incoming[:, slab_ids] = dipping[:, slab_ids]
+    return incoming
+
+
+plate = continuous_layers()
+ocean_side = split_footprint(plate_faces, trench_edges, len(top))
+np.testing.assert_array_equal(plate_faces[ocean_side], ocean_faces)
+np.testing.assert_array_equal(plate_faces[~ocean_side], slab_faces)
+ocean_faces, slab_faces = plate_faces[ocean_side], plate_faces[~ocean_side]
+
+
+def horizon_mesh(points, triangles, slab_side):
+    ids, inv = np.unique(triangles, return_inverse=True)
+    mesh = pv.PolyData.from_regular_faces(points[ids], inv.reshape(-1, 3))
+    mesh.point_data["NodeId"] = ids
+    mesh.point_data["DepthKm"] = R - np.linalg.norm(mesh.points, axis=1)
+    mesh.cell_data["Subducted"] = np.asarray(slab_side, dtype=np.uint8)
+    return mesh
 
 
 def save_horizons():
     scores = {}
-    for name, (p, f) in horizons.items():
-        m = poly(p, f)
+    for name, points in zip(plate_pairs, plate):
+        m = horizon_mesh(points, plate_faces, ~ocean_side)
+        m.save(out / (name + ".vtp"))
+        scores[name] = quality(m)
+    # Retain the existing filenames as views of each parent surface.
+    for name, i, patch in [
+        ("OceanicMoho", 1, ocean_faces),
+        ("OceanicLAB", 2, ocean_faces),
+        ("SlabTop", 0, slab_faces),
+        ("SlabMoho", 1, slab_faces),
+        ("SlabLAB", 2, slab_faces),
+        ("UpperPlateBase", None, upper_faces),
+    ]:
+        m = poly(cap if i is None else plate[i], patch)
         m["DepthKm"] = R - np.linalg.norm(m.points, axis=1)
         m.save(out / (name + ".vtp"))
         scores[name] = quality(m)
@@ -498,11 +556,10 @@ def save_horizons():
 save_horizons()
 view(
     "03_horizons",
-    "Model 1    /    incoming LAB and dipping slab roof",
+    "Continuous crust top    /    oceanic plate to slab",
     [
-        (poly(oc_b, ocean_faces), dict(color="#61acc3")),
         (
-            pv.read(out / "SlabTop.vtp"),
+            pv.read(out / "CrustTop.vtp"),
             dict(
                 scalars="DepthKm",
                 cmap="inferno_r",
@@ -543,7 +600,7 @@ near = touching[(separation_km[touching] > 1e-7) & (separation_km[touching] <= 1
 near = np.setdiff1d(near, outer)
 mid = (sl_top[near] + cap[near]) / 2
 report("04_junction", joined=len(near), max_km=float(separation_km[near].max(initial=0) / 2))
-sl_top[near] = cap[near] = mid
+sl_top[near] = cap[near] = plate[0, near] = mid
 
 
 # %% 4. Store each interface once. Use identical node IDs along every seam.
@@ -551,15 +608,20 @@ def network():
     from collections import defaultdict
 
     n = len(top)
-    stack = np.stack([top, oc_m, oc_b, cap, sl_top, sl_m, sl_b, top * (1 - 1000 / R)])
+    # Keep the existing global point order for cached fills. Each horizon
+    # has one index map covering both the incoming and subducted parts.
+    stack = np.stack([top, plate[1], plate[2], cap, *plate, top * (1 - 1000 / R)])
     ref = stack.copy()
     ref[6] = raw_b
     ids = np.arange(8 * n).reshape(8, n)
     ids[3, seam] = ids[0, seam]
     contact = np.linalg.norm(cap - sl_top, axis=1) < 1e-7
     ids[4, contact] = ids[3, contact]
-    ids[5, seam] = ids[1, seam]
-    ids[6, seam] = ids[2, seam]
+    ocean_nodes = np.unique(ocean_faces)
+    ids[4:7, ocean_nodes] = ids[:3, ocean_nodes]
+    horizon = ids[4:7, plate_faces]
+    incoming = horizon[:, ocean_side]
+    subducted = horizon[:, ~ocean_side]
     pts = list(stack.reshape(-1, 3))
     refs = list(ref.reshape(-1, 3))
     exterior = {tuple(e) for e in boundary_edges(faces)}
@@ -638,16 +700,16 @@ def network():
         if len(f):
             groups[key].append(np.asarray(f, int))
 
-    put(("Upper", 1, 0), ocean_faces)
+    put(("Upper", 1, 0), incoming[0])
     put(("Upper", 5, 0), upper_faces)
     put(("Lower", 6, 0), ids[7, faces])
-    put(("OceanicMoho", 1, 2), ids[1, ocean_faces])
-    put(("OceanicLAB", 2, 6), ids[2, ocean_faces])
-    put(("SlabMoho", 3, 4), ids[5, slab_faces])
-    put(("SlabMantleContact", 4, 6), ids[6, slab_faces])
+    put(("OceanicMoho", 1, 2), incoming[1])
+    put(("OceanicLAB", 2, 6), incoming[2])
+    put(("SlabMoho", 3, 4), subducted[1])
+    put(("SlabMantleContact", 4, 6), subducted[2])
     joined = contact[slab_faces].all(1)
-    put(("Megathrust", 3, 5), ids[4, slab_faces[joined]])
-    put(("SlabCrustMantleContact", 3, 6), ids[4, slab_faces[~joined]])
+    put(("Megathrust", 3, 5), subducted[0, joined])
+    put(("SlabCrustMantleContact", 3, 6), subducted[0, ~joined])
     shared = set(map(tuple, slab_faces[joined]))
     put(("UpperPlateBase", 5, 6), ids[3, [list(f) for f in upper_faces if tuple(f) not in shared]])
     for (i, j), panels in sides.items():
@@ -1093,6 +1155,8 @@ def largest_without_rim(mask, edge):
 
 for name, edge in (("SlabCrustTop", "SlabEdge"), ("SlabLithosphereBottom", "SlabTip")):
     masks[name] = largest_without_rim(masks[name], curves[edge])
+for name, (incoming_label, slab_label) in plate_pairs.items():
+    masks[name] = masks[incoming_label] | masks[slab_label]
 skin = pv.PolyData.from_regular_faces(p, f)
 for key, values in masks.items():
     skin.cell_data[key] = values.astype(np.uint8)
@@ -1462,6 +1526,75 @@ report(
 if len(cross) or squality["failed"] or max(maximum, *err.values(), *patches.values()) > 1:
     raise RuntimeError("Joint fit exceeded surface tolerances")
 skin.save(out / "07_interfaces.vtp")
+
+
+# %% Export the refined parent surfaces first. NodeId refers to the UW3 mesh.
+def save_plate_surfaces(skin):
+    folder = out / "plate_surfaces"
+    folder.mkdir(exist_ok=True)
+    stats = {}
+    plot = pv.Plotter(shape=(1, 3), window_size=(1800, 830), border=False)
+    radial = xyz(corners).mean(0)
+    for col, (name, (ocean, slab)) in enumerate(plate_pairs.items()):
+        full = skin[name].astype(bool)
+        sub = skin[slab].astype(bool)[full]
+        triangles = skin.regular_faces[full]
+        mesh = horizon_mesh(skin.points, triangles, sub)
+        # Local diagonal swaps can reverse individual faces. Orient the whole
+        # sheet before extracting either part, retaining the global node IDs.
+        mesh = mesh.compute_normals(
+            consistent_normals=True, split_vertices=False, point_normals=False
+        )
+        np.testing.assert_array_equal(
+            np.sort(mesh["NodeId"][mesh.regular_faces]), np.sort(triangles)
+        )
+        mesh.cell_data["scaled_jacobian"] = skin["scaled_jacobian"][full]
+        boundary_edges(triangles)
+        joint = boundary_set(triangles[sub]) & boundary_set(triangles[~sub])
+        if not joint or not largest(triangles).all():
+            raise ValueError(f"Disconnected {name}")
+        mesh.save(folder / (name + ".vtp"))
+        for key, select in [(ocean, ~sub), (slab, sub)]:
+            np.testing.assert_array_equal(
+                triangles[select], skin.regular_faces[skin[key].astype(bool)]
+            )
+            child = horizon_mesh(mesh.points, mesh.regular_faces[select], sub[select])
+            child["NodeId"] = mesh["NodeId"][child["NodeId"]]
+            child.cell_data["scaled_jacobian"] = mesh["scaled_jacobian"][select]
+            child.save(folder / (key + ".vtp"))
+        stats[name] = dict(
+            **quality(mesh), shared_edges=len(joint), ocean=int((~sub).sum()), slab=int(sub.sum())
+        )
+        plot.subplot(0, col)
+        plot.set_background("#f5f9fc")
+        plot.add_mesh(mesh, scalars="Subducted", cmap=["#147e9c", "#d16536"], show_scalar_bar=False)
+        plot.add_mesh(lines(skin.points, np.array(sorted(joint))), color="#172c3e", line_width=2)
+        plot.add_text(
+            ["Crust top", "Crust bottom", "Lithosphere bottom"][col], font_size=16, color="#17374d"
+        )
+        center = radial * (R - 180)
+        plot.camera_position = [
+            center + radial * 13000 + np.array([-5200, 0, -10000]),
+            center,
+            (0, 0, 1),
+        ]
+        plot.enable_parallel_projection()
+        plot.reset_camera()
+        plot.camera.zoom(1.30)
+    plot.link_views()
+    plot.screenshot(folder / "horizons.png")
+    plot.trame.export_html(folder / "horizons.html")
+    if plot.notebook:
+        from IPython.display import display, Image
+
+        display(Image(filename=str(folder / "horizons.png")))
+    elif not plot.off_screen:
+        plot.show()
+    plot.close()
+    report("07_plate_surfaces", **stats)
+
+
+save_plate_surfaces(skin)
 
 
 # %% Compare the fitted interfaces with the independent UW2 point clouds.

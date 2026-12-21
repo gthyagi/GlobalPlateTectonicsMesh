@@ -77,3 +77,41 @@ def test_independent_archive_and_acceptance():
     assert decision["failed_volume"] == read("08_volume")["volume"]["failed"]
     if decision["archive_max_km"] > 1 or decision["failed_volume"]:
         assert not decision["accepted"]
+
+
+@pytest.mark.parametrize("name", ["CrustTop", "CrustBottom", "LithosphereBottom"])
+def test_continuous_horizon(name):
+    stats = read("07_plate_surfaces")[name]
+    pv = pytest.importorskip("pyvista")
+    directory = OUT / "plate_surfaces"
+    parent = pv.read(directory / f"{name}.vtp")
+    skin = pv.read(OUT / "07_interfaces.vtp")
+    ids = parent.point_data["NodeId"]
+    assert len(np.unique(ids)) == parent.n_points
+    np.testing.assert_array_equal(parent.points, skin.points[ids])
+    faces = ids[parent.regular_faces]
+    np.testing.assert_array_equal(
+        np.sort(faces), np.sort(skin.regular_faces[skin[name].astype(bool)])
+    )
+    assert stats["minimum"] > 0.2
+    assert parent.n_cells == stats["count"] == stats["ocean"] + stats["slab"]
+    assert parent.n_cells == read("09_labels")[name]
+    sections = []
+    for code, part in enumerate(("Oceanic", "Slab")):
+        child = pv.read(directory / f"{part}{name}.vtp")
+        node = child.point_data["NodeId"]
+        np.testing.assert_array_equal(child.points, skin.points[node])
+        np.testing.assert_array_equal(
+            node[child.regular_faces], faces[parent.cell_data["Subducted"] == code]
+        )
+        sections.append(node)
+    # The same global vertices and edges must span the whole join on both sides.
+    shared = np.intersect1d(*sections)
+    assert len(shared) == stats["shared_edges"] + 1
+    edges = faces[:, [[0, 1], [1, 2], [2, 0]]].reshape(-1, 2)
+    seam = edges[np.isin(edges, shared).all(axis=1)]
+    unique, counts = np.unique(np.sort(seam, axis=1), axis=0, return_counts=True)
+    assert len(unique) == stats["shared_edges"]
+    assert (counts == 2).all()
+    # Each interior edge must appear exactly once in each direction.
+    assert len(np.unique(edges, axis=0)) == len(edges)

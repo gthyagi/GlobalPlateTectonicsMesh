@@ -21,7 +21,9 @@ PYVISTA_OFF_SCREEN=true ./output/gmsh5/uw3-gmsh5 -u meshing_scripts/sumatra_mode
 3. Reconstruct the oceanic Moho and lithosphere base from age and the continental mask.
    Pair 79,606 slab profiles before clipping. Continue them into the incoming plate
    and form the upper plate base and megathrust. Record thickness blending separately.
-4. Store each interface once. Join five near-coincident pairs at the contact front
+4. Build one continuous sheet each for the crust top, crust bottom and lithosphere
+   bottom. Split the shared footprint along the trench for the oceanic and slab
+   labels. Keep the same vertex IDs across each join. Join five near-coincident pairs at the contact front
    and check edge incidence in all six material shells.
 5. Compare edge lengths with layer thickness. Test MMGS with required rims.
    Independent patch remeshing left poor triangles, so refine the shared triangles together.
@@ -36,7 +38,7 @@ PYVISTA_OFF_SCREEN=true ./output/gmsh5/uw3-gmsh5 -u meshing_scripts/sumatra_mode
 9. Check PyVista scores against UW3. Compare both directions on reconstructed horizons
    and independently measure distances from archived UW2 samples to the final surfaces.
    Plot cross-sections and locate narrow material wedges using their actual tetrahedral fans.
-10. Build the UW3 mesh in memory and verify 36 labels. Require finite scaled Jacobians
+10. Build the UW3 mesh in memory and verify 39 labels. Require finite scaled Jacobians
     strictly above 0.2 and enforce the 1 km limit. As a conservative additional check,
     withhold export if an archived sample lies more than 1 km from its horizon.
 
@@ -70,6 +72,19 @@ a slab-base median error of 0.373 km, a 95th percentile of 6.69 km and a maximum
   √2 sin θ. Splitting the same narrow angle cannot meet the target.
 - [ ] Regenerate affected regions and repeat the full quality, displacement and label checks.
   Verify an HDF5 round trip before using the mesh for mechanics.
+
+## Continuous plate surfaces
+
+Open `output/model_1/from_source/plate_surfaces/horizons.html` to inspect all three
+refined sheets. Blue marks the incoming plate and orange marks the slab.
+Each parent VTP contains both parts. Its `Subducted` cell array is 0 on the incoming
+plate and 1 on the slab. Each separate VTP retains the parent’s global `NodeId` values.
+
+| Parent | Incoming plate | Subducted part |
+|---|---|---|
+| CrustTop | OceanicCrustTop | SlabCrustTop |
+| CrustBottom | OceanicCrustBottom | SlabCrustBottom |
+| LithosphereBottom | OceanicLithosphereBottom | SlabLithosphereBottom |
 
 Reports, PNGs, interactive HTML and reusable per-material caches are under
 `output/model_1/from_source/`. Inspect `07_archive.json`, `08_wedges.csv`,
