@@ -328,3 +328,44 @@ def test_deep_tip_resolution_and_geometry(run):
             sides = np.sort(horizon[:, [[0, 1], [1, 2], [2, 0]]].reshape(-1, 2), axis=1)
             unique, counts = np.unique(sides, axis=0, return_counts=True)
             assert set(map(tuple, np.sort(edges, axis=1))) <= set(map(tuple, unique[counts == 1]))
+
+
+def test_repaired_complex():
+    import pyvista as pv
+    import h5py
+
+    folder = OUT.parent / "quality_repair"
+    if not (folder / "quality.json").exists():
+        pytest.skip("Run sumatra_model1_repair.py first")
+    source = OUT.parent / "northern_margin"
+    report = json.loads((folder / "quality.json").read_text())
+    assert report["before"]["narrow_wedges"] == 38
+    assert report["before"]["volume"]["failed"] == 31206
+    assert report["locked_wedges"] == report["intersections"] == 0
+    surface = pv.read(folder / "surfaces.vtp")
+    volume = pv.read(folder / "volume.vtu")
+    for mesh in (surface, volume):
+        q = mesh.cell_quality("scaled_jacobian").cell_data["scaled_jacobian"]
+        assert np.all(np.isfinite(q) & (q > 0.2))
+    np.testing.assert_array_equal(surface.points, volume.points[:surface.n_points])
+    assert np.bincount(volume.cells_dict[10].ravel(), minlength=volume.n_points).min() > 0
+    assert set(volume.cell_data["Material"]) == set(range(1, 7))
+    old = pv.read(source / "model1_surfaces.vtp")
+    parent = surface["ParentFace"]
+    assert np.bincount(parent, minlength=old.n_cells).min() > 0
+    for key, values in old.cell_data.items():
+        if key != "scaled_jacobian":
+            np.testing.assert_array_equal(surface.cell_data[key], values[parent])
+    with np.load(folder / "curves.npz") as curves, np.load(source / "06_curves.npz") as ref:
+        for name in ref:
+            np.testing.assert_array_equal(curves[name], ref[name])
+            if name.startswith("Deep"):
+                a, b = curves[name].T
+                assert np.linalg.norm(surface.points[a] - surface.points[b], axis=1).max() <= 2.5
+    names = json.loads((source / "09_labels.json").read_text())
+    with h5py.File(folder / "quality_mesh.h5") as h:
+        assert set(names).issubset(h["labels"].keys())
+    rows = np.loadtxt(folder / "wedges.csv", delimiter=",", skiprows=1)
+    limit = np.degrees(np.arcsin(0.2 / np.sqrt(2)))
+    assert rows.shape == (38, 5)
+    assert np.all((rows[:, 3] < limit) & (rows[:, 4] > limit))

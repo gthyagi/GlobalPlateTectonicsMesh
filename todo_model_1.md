@@ -4,9 +4,32 @@ Reconstruct the regional spherical model from Chapter 3 of the PhD thesis
 and [Capitanio et al. (2025), Fig. 1c](https://doi.org/10.1038/s41467-025-65824-7).
 Use the original `model_shapes_3d/model_83_120_-18_25_rot/` files as a reference.
 
+## Coupled surface and volume repair
+
+After the northern margin run with `--review-volume`, run the repair from
+the repository root with a C++17 compiler available.
+
+```sh
+PYVISTA_OFF_SCREEN=true VECLIB_MAXIMUM_THREADS=1 OPENBLAS_NUM_THREADS=1 ./output/gmsh5/uw3-gmsh5 -u meshing_scripts/sumatra_model1_repair.py
+```
+
+The pilot identifies large movements. The second pass bisects long edges
+in those areas, adjusts shared interfaces and reconnects tetrahedra within
+each material. The original review files remain in `northern_margin/`.
+
+Open `output/model_1/quality_repair/comparison.html` to inspect the result.
+The 385,517 triangles and 2,559,906 tetrahedra have minimum scaled Jacobians
+of 0.200505 and 0.200300. All 38 wedge edges pass. The longest deep segment
+is 2.495 km. The UW3 checkpoint `quality_mesh.h5` retains all 42 labels.
+
+**Geometry review remains open.** The quality candidate exceeds the 1 km
+movement limit at 6,336 original surface vertices. The largest shift is
+28.34 km and the largest deep-curve shift is 6.57 km. Inspect `quality.json`
+and the displacement field in `surfaces.vtp` before mechanical modelling.
+
 ## Deep tip at 2.5 km
 
-The current run writes to `output/model_1/northern_margin/`. Open
+The fixed-surface run writes to `output/model_1/northern_margin/`. Open
 `sumatra_model1_surfaces.zip` for the surface mesh, ordered curves, PyVista
 views and validation reports. To rebuild the surfaces, run the command below.
 Use `--review-volume` in place of `--surfaces-only` to also fill and optimise
