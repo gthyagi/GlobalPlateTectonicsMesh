@@ -162,7 +162,7 @@ def generate(mode, path):
 
 
 # %% Check the exported mesh from UW3, including the actual support of each labelled face.
-def verify(path, report):
+def read_interface(path, report):
     model = uw.discretisation.Mesh(
         str(path),
         simplex=True,
@@ -213,13 +213,25 @@ def verify(path, report):
 
     faces = np.array([vertices(i) for i in interface])
     assert faces.shape == (len(interface), 3)
-    # The two neighbouring cells must straddle the design plane.
+    # The adjacent tetrahedra must straddle each actual triangular face.
     pair = np.array([dm.getSupport(i).copy() for i in interface])
     centres = np.array([xyz[vertices(i)].mean(axis=0) for i in pair.ravel()])
-    side = ((R * centres - centre) @ normal).reshape(-1, 2)
+    a, b, c = xyz[faces].transpose(1, 0, 2)
+    normals = np.cross(b - a, c - a)
+    side = np.einsum("ijk,ik->ij", centres.reshape(-1, 2, 3) - a[:, None, :], normals)
     assert np.all(side.prod(axis=1) < 0)
     nodes, local = np.unique(faces, return_inverse=True)
     sheet = pv.PolyData.from_regular_faces(xyz[nodes], local.reshape(-1, 3))
+    for name, obj in [("volume", grid), ("exterior", skin), ("interface", sheet)]:
+        report[name] = measure(obj)
+        assert report[name]["failed"] == 0
+        obj.cell_data["scaled_jacobian"] = shell.quality(obj)
+    report.update(labels=counts, faces_with_two_cells=len(interface))
+    return model, grid, sheet, nodes
+
+
+def verify(path, report):
+    model, grid, sheet, _ = read_interface(path, report)
     offsets = sheet.points * R - centre
     error = float(np.abs(offsets @ normal).max())
     area = sheet.area * R**2
@@ -227,10 +239,6 @@ def verify(path, report):
     assert (
         np.abs(offsets @ down).max() <= 200 + 1e-6 and np.abs(offsets @ north).max() <= 120 + 1e-6
     )
-    for name, obj in [("volume", grid), ("exterior", skin), ("interface", sheet)]:
-        report[name] = measure(obj)
-        assert report[name]["failed"] == 0
-        obj.cell_data["scaled_jacobian"] = shell.quality(obj)
     np.testing.assert_allclose(
         report["volume"]["minimum"], report["stages"]["Netgen"]["minimum"], atol=1e-10
     )
@@ -241,9 +249,7 @@ def verify(path, report):
     assert np.all(sheet.cell_normals @ normal > 0.99999)
     sheet.save(path.with_name("interface.vtp"))
     grid.save(path.with_name("volume.vtu"))
-    report.update(
-        area_km2=area, max_plane_error_km=error, labels=counts, faces_with_two_cells=len(interface)
-    )
+    report.update(area_km2=area, max_plane_error_km=error)
     path.with_name("quality.json").write_text(json.dumps(report, indent=2) + "\n")
     print(report, flush=True)
     return grid, sheet
@@ -262,29 +268,35 @@ def run(mode):
 
 
 # %% Compare the same geometry with and without the auxiliary frame.
-volume, surface = run("shared")
-open_volume, open_surface = run("embedded")
+if __name__ == "__main__":
+    volume, surface = run("shared")
+    open_volume, open_surface = run("embedded")
 
 
 # %% View the upper 500 km without vertical exaggeration. The saved volume extends to 2,891 km.
-def show_mesh(grid, sheet, folder):
+def show_mesh(grid, sheet, folder, tip=None):
     plot = pv.Plotter(shape=(1, 2), window_size=(2048, 1060), border=False)
     ink = "#14324c"
     orange = "#ed601b"
+    title = "Dipping surface" if tip is None else "Curved slab"
+    angle = "30° east dip" if tip is None else "5° to 65° east dip"
+    caption = "Upper 500 km    /    Orange marks the labelled interface"
+    if tip is not None:
+        caption = "Upper 500 km    /    Orange interface    /    Blue free tip"
     origin = centre / R
     cut = (R - 500) * up / R
     for i in range(2):
         plot.subplot(0, i)
         plot.set_background("#f7f9fc")
         plot.add_text(
-            ["Sumatra   /   Dipping surface", "Equatorial section   /   West to east"][i],
+            [f"Sumatra   /   {title}", "Equatorial section   /   West to east"][i],
             position=(48, 963),
             font_size=20,
             color=ink,
         )
         plot.add_text(
             [
-                f"{sheet.n_cells:,} shared triangles    |    400 x 240 km    |    30° east dip",
+                f"{sheet.n_cells:,} shared triangles    |    400 x 240 km    |    {angle}",
                 f"{grid.n_cells:,} tetrahedra    |    Minimum scaled Jacobian {grid['scaled_jacobian'].min():.4f}",
             ][i],
             position=(48, 910),
@@ -314,8 +326,10 @@ def show_mesh(grid, sheet, folder):
                 color="#a6330f",
                 line_width=4,
             )
+            if tip is not None:
+                plot.add_mesh(tip, color="#004cce", line_width=9, lighting=False)
             plot.add_text(
-                "Upper 500 km    /    Orange marks the labelled interface",
+                caption,
                 position=(48, 62),
                 font_size=12,
                 color=ink,
@@ -350,6 +364,14 @@ def show_mesh(grid, sheet, folder):
             plot.add_mesh(
                 sheet.slice(normal=north, origin=origin), color=orange, line_width=7, lighting=False
             )
+            if tip is not None:
+                plot.add_mesh(
+                    tip.slice(normal=north, origin=origin),
+                    color="#004cce",
+                    point_size=18,
+                    render_points_as_spheres=True,
+                    lighting=False,
+                )
             plot.add_text(
                 "Tetrahedron scaled Jacobian", position=(318, 120), font_size=13, color=ink
             )
@@ -365,5 +387,6 @@ def show_mesh(grid, sheet, folder):
     plot.close()
 
 
-show_mesh(volume, surface, output / "shared")
-show_mesh(open_volume, open_surface, output / "embedded")
+if __name__ == "__main__":
+    show_mesh(volume, surface, output / "shared")
+    show_mesh(open_volume, open_surface, output / "embedded")
