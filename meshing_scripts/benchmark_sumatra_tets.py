@@ -7,6 +7,7 @@ meshing_scripts/benchmark_sumatra_tets.py. Slab2 is a size guide only.
 import argparse
 import csv
 from enum import Enum
+from functools import cache
 import hashlib
 import json
 from pathlib import Path
@@ -20,7 +21,6 @@ import underworld3 as uw
 from underworld3.meshing._sphere_surface import _generate_volume_on_convex_spheres
 from underworld3.meshing._grading import _set_size_field
 
-print(gmsh.__version__, uw.__file__)
 R = 6371.0
 
 
@@ -39,13 +39,17 @@ def layer(dx, depths):
 
 plate = layer(20, [0, 25, 50, 75, 100])
 mantle = layer(50, np.arange(150, 651, 50))
-lon, lat, z = np.loadtxt(
-    next(Path("data/PlateTectonicsTools").glob("Slab2*/**/sum_slab2_dep_02.23.18.xyz")),
-    delimiter=",",
-).T
-sel = (lon >= 96) & (lon <= 102) & (abs(lat) <= 2) & np.isfinite(z)
-slab = points(lon[sel], lat[sel], -z[sel])
-print("samples", len(plate), len(mantle), len(slab))
+
+
+@cache
+def slab_samples():
+    """Load the optional Slab2 guide only for the fields that use it."""
+    lon, lat, z = np.loadtxt(
+        next(Path("data/PlateTectonicsTools").glob("Slab2*/**/sum_slab2_dep_02.23.18.xyz")),
+        delimiter=",",
+    ).T
+    sel = (lon >= 96) & (lon <= 102) & (abs(lat) <= 2) & np.isfinite(z)
+    return points(lon[sel], lat[sel], -z[sel])
 
 
 m = gmsh.model
@@ -55,7 +59,7 @@ opt = gmsh.option.setNumber
 
 # %% RegionalSphericalBox geometry in the same point, arc and wall order as UW3.
 # Use Gmsh directly to set Algorithm3D and run optimisers before the UW3 import.
-def build(algo, field, rate):
+def start_shell():
     gmsh.initialize([], readConfigFiles=False)
     opt("General.NumThreads", 1)
     opt("General.Verbosity", 5)
@@ -72,6 +76,11 @@ def build(algo, field, rate):
             geo.addCircleArc(2 + 4 * i + a, 1, 2 + 4 * i + b, tag=1 + 4 * i + j)
         geo.addCurveLoop(list(range(1 + 4 * i, 5 + 4 * i)), tag=i + 1)
         geo.addSurfaceFilling([i + 1], tag=i + 1, sphereCenterTag=1)
+    return directions
+
+
+def close_shell():
+    geo = m.geo
     for j, v in enumerate([2, 3, 5, 4]):
         geo.addLine(v, v + 4, tag=9 + j)
     for k, loop in enumerate(
@@ -87,25 +96,40 @@ def build(algo, field, rate):
     ):
         m.addPhysicalGroup(2, [face], tag, name=name)
     m.addPhysicalGroup(3, [1], 99999, name="Elements")
+
+
+def radial_field(rate):
+    d = "(6371*(1-Sqrt(x*x+y*y+z*z)))"
+    expr = f"(20+Min(30,Max(0,{rate}*({d}-100)))+Min(70,Max(0,{rate}*({d}-660))))/6371"
+    key = mesh.field.add("MathEval")
+    mesh.field.setString(key, "F", expr)
+    mesh.field.setAsBackgroundMesh(key)
+    opt("Mesh.MeshSizeExtendFromBoundary", 0)
+    opt("Mesh.MeshSizeFromPoints", 0)
+    return key
+
+
+def build(algo, field, rate):
+    start_shell()
+    close_shell()
     # Analytical ramps start at 100 and 660 km. Sampled fields use UW3 distance thresholds.
     if field == "uniform":
         opt("Mesh.MeshSizeMax", 20 / R)
         opt("Mesh.MeshSizeExtendFromBoundary", 0)
     elif field == "radial":
-        d = "(6371*(1-Sqrt(x*x+y*y+z*z)))"
-        expr = f"(20+Min(30,Max(0,{rate}*({d}-100)))+Min(70,Max(0,{rate}*({d}-660))))/6371"
-        key = mesh.field.add("MathEval")
-        mesh.field.setString(key, "F", expr)
-        mesh.field.setAsBackgroundMesh(key)
-        opt("Mesh.MeshSizeExtendFromBoundary", 0)
-        opt("Mesh.MeshSizeFromPoints", 0)
+        radial_field(rate)
     else:
         pts = np.vstack([plate, mantle])
         sizes = np.repeat([20.0, 50.0], [len(plate), len(mantle)])
         if field in ("slab", "slab7"):
+            slab = slab_samples()
             pts = np.vstack([pts, slab])
             sizes = np.r_[sizes, np.full(len(slab), 7.0 if field == "slab7" else 10.0)]
-        _set_size_field(geo, pts, sizes / R, 120 / R, rate)
+        _set_size_field(m.geo, pts, sizes / R, 120 / R, rate)
+    generate(algo)
+
+
+def generate(algo):
     opt("Mesh.Algorithm3D", algo)
     opt("Mesh.MshFileVersion", 4.1)
     # Disable automatic passes so the measured stages are independent of Gmsh defaults.
@@ -115,7 +139,6 @@ def build(algo, field, rate):
 
 
 OUT = Path("output/gmsh5/sumatra_tets")
-OUT.mkdir(exist_ok=True, parents=True)
 
 
 def arrays():
@@ -309,7 +332,7 @@ def verify(row):
         if row["field"] in ("slab", "slab7"):
             from scipy.spatial import cKDTree
 
-            near = cKDTree(slab).query(xyz)[0] * R <= 10.0
+            near = cKDTree(slab_samples()).query(xyz)[0] * R <= 10.0
             lengths_by_region["near_slab"] = float(np.median(lengths[near]))
         result = dict(
             name=key,
@@ -359,6 +382,8 @@ def build_one(field):
 
 
 if __name__ == "__main__":
+    OUT.mkdir(exist_ok=True, parents=True)
+    print(gmsh.__version__, uw.__file__)
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument(
