@@ -38,36 +38,3 @@ For the plate model, we will compare PB2002 plate polygons and boundary lines
 with regional trench data. We still need to select constraints for crustal
 and lithospheric thickness. See the [data guide](data/README.md) for available
 datasets and local setup.
-
-## Run the Sumatra test case
-
-Use the [UW3 fault-surfaces branch](https://github.com/gthyagi/underworld3/tree/feature/slab2-fault-surfaces).
-From the repository root, activate the Pixi environment.
-
-```sh
-pixi shell --as-is -e amr-dev --manifest-path ../uw3_git_gthyagi_latest/underworld3/pixi.toml
-```
-
-### Regional weak zone
-
-Run these commands in order to build the ribbon, improve the mesh quality
-and repair any remaining poor cells outside the ribbon.
-
-```sh
-python meshing_scripts/embed_sumatra_slab2.py --adaptive-ribbon
-python meshing_scripts/embed_sumatra_slab2.py --adaptive-ribbon --repair-ribbon
-python meshing_scripts/embed_sumatra_slab2.py --adaptive-ribbon --exterior-ribbon
-```
-
-Under `output/`, open the run’s `adaptive/exterior/` folder. Use `mesh.h5`
-in UW3 or `mesh.vtu` in PyVista. Open `section.html` to inspect the weak
-zone in cross-section.
-
-### Surface only
-
-```sh
-python meshing_scripts/embed_sumatra_slab2.py
-```
-
-The surface script defaults to a global shell. Set `global_shell = False`
-for a regional mesh. Open `quality.vtu` to inspect the result.
