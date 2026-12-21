@@ -4,6 +4,38 @@ Reconstruct the regional spherical model from Chapter 3 of the PhD thesis
 and [Capitanio et al. (2025), Fig. 1c](https://doi.org/10.1038/s41467-025-65824-7).
 Use the original `model_shapes_3d/model_83_120_-18_25_rot/` files as a reference.
 
+## Deep tip at 2.5 km
+
+The new run writes to `output/model_1/tip_2p5km/`. Use the command below to
+rebuild only the surfaces. Replace `--surfaces-only` with `--check-fills` to
+test Gmsh conformity in all six volumes before volume optimisation.
+
+```sh
+PYVISTA_OFF_SCREEN=true ./output/gmsh5/uw3-gmsh5 -u meshing_scripts/sumatra_model1_gmsh5.py --surfaces-only
+```
+
+The script follows the deepest connected rim on each horizon until it reaches
+a side wall or crosses 300 km depth. It bisects shared edges to a maximum spacing
+of 2.5 km and rounds the corners within the existing 1 km displacement budget.
+The 2.5 km spacing applies to the three deep curves. The surrounding surfaces
+and volume interiors retain variable resolution.
+
+| Deep curve | Largest turn before | Largest turn after | Longest edge after |
+|---|---:|---:|---:|
+| Slab top | 84.9° | 26.0° | 2.495 km |
+| Moho | 86.6° | 26.0° | 2.500 km |
+| Lithosphere base | 90.5° | 27.6° | 2.497 km |
+
+Open `deep_tip/tip.html` to compare the original and rounded bend.
+`06_interfaces.vtp` contains the complete surface network. All 388,725 triangles
+pass the quality check. The trench and original outer vertices remain fixed.
+The local repair retains the earlier depth cap and the 62.68 km maximum
+discrepancy with the archived slab base.
+
+**Volume validation is still open.** All six trial fills match the surface
+triangles, with 91,539 of 3,024,971 tetrahedra at or below 0.2 before optimisation.
+Improve the transition from the tip to the coarser mantle before mechanical tests.
+
 ## Implemented workflow
 
 Run the notebook-style `meshing_scripts/sumatra_model1_gmsh5.py` from the repository root.
@@ -38,11 +70,11 @@ PYVISTA_OFF_SCREEN=true ./output/gmsh5/uw3-gmsh5 -u meshing_scripts/sumatra_mode
 9. Check PyVista scores against UW3. Compare both directions on reconstructed horizons
    and independently measure distances from archived UW2 samples to the final surfaces.
    Plot cross-sections and locate narrow material wedges using their actual tetrahedral fans.
-10. Build the UW3 mesh in memory and verify 39 labels. Require finite scaled Jacobians
+10. Build the UW3 mesh in memory and verify the geological labels. Require finite scaled Jacobians
     strictly above 0.2 and enforce the 1 km limit. As a conservative additional check,
     withhold export if an archived sample lies more than 1 km from its horizon.
 
-## Current result
+## Previous volume result before tip refinement
 
 **Rejected for mechanical modelling.** The script stops at the quality check.
 All 348,188 triangles pass with a minimum of 0.200078. Of 2,299,789 tetrahedra,
@@ -86,7 +118,7 @@ plate and 1 on the slab. Each separate VTP retains the parent’s global `NodeId
 | CrustBottom | OceanicCrustBottom | SlabCrustBottom |
 | LithosphereBottom | OceanicLithosphereBottom | SlabLithosphereBottom |
 
-Reports, PNGs, interactive HTML and reusable per-material caches are under
+The previous reports, PNGs, interactive HTML and reusable per-material caches are under
 `output/model_1/from_source/`. Inspect `07_archive.json`, `08_wedges.csv`,
 `08_failures.csv`, `08_sections.html`, `09_labels.json` and `10_acceptance.json`.
 Run the local checks with the same launcher and

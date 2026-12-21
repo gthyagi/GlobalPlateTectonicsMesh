@@ -35,7 +35,8 @@ try:
 finally:
     gmsh.finalize()
 source = Path.home() / "phd_tg/phd_b2023/model_shapes_3d/model_83_120_-18_25_rot/qgis_files"
-out = root / "output/model_1/from_source"
+out = root / "output/model_1/tip_2p5km"
+tip_spacing_km = 2.5
 out.mkdir(parents=True, exist_ok=True)
 R = 6371.0
 
@@ -853,6 +854,16 @@ mmgs_trials()
 import vtk
 
 
+def separated(a, b):
+    # VTK can flag disjoint children of one flat face. A positive projected
+    # gap proves the triangles are disjoint, even for nearly coplanar pairs.
+    n = np.cross(a[1] - a[0], a[2] - a[0])
+    axes = np.cross(n, np.vstack([np.roll(v, 1, axis=0) - v for v in (a, b)]))
+    axes /= np.maximum(np.linalg.norm(axes, axis=1)[:, None], 1e-30)
+    left, right = a @ axes.T, b @ axes.T
+    return ((left.min(0) > right.max(0) + 1e-8) | (right.min(0) > left.max(0) + 1e-8)).any()
+
+
 def intersecting(xyz, f):
     a = xyz[f]
     lo = a.min(1)
@@ -875,7 +886,7 @@ def intersecting(xyz, f):
             i, j = i[ok], j[ok]
             ok = ~(f[i, :, None] == f[j, None, :]).any((1, 2))
             for u, v in zip(i[ok], j[ok]):
-                if vtk.vtkTriangle.TrianglesIntersect(*a[u], *a[v]):
+                if vtk.vtkTriangle.TrianglesIntersect(*a[u], *a[v]) and not separated(a[u], a[v]):
                     bad.append((u, v))
     return np.array(bad, dtype=int).reshape(-1, 2)
 
@@ -977,9 +988,13 @@ def swap(p, f, tags, curves):
     return used.sum() // 2
 
 
-def fit(p, ref, f, locked, tags):
+def fit(p, ref, f, locked, tags, limit_tip=None, moving=None, bends=None):
     score = sj(p, f)
-    moving = np.setdiff1d(np.unique(f[score <= 0.205]), locked)
+    if moving is None:
+        moving = np.unique(f[score <= 0.205])
+        if limit_tip is not None:
+            moving = np.unique(f[np.isin(f, moving).any(1)])
+    moving = np.setdiff1d(moving, locked)
     if not len(moving):
         return p
     idx = np.full(len(p), len(moving))
@@ -990,6 +1005,8 @@ def fit(p, ref, f, locked, tags):
     start[moving] = ref[moving]
     normals = np.cross(p[g[:, 1]] - p[g[:, 0]], p[g[:, 2]] - p[g[:, 0]])
     limit = np.where(np.isin(moving, np.unique(f[tags == lab_tag])), 0.35, 0.9999)[:, None]
+    if limit_tip is not None:
+        limit = limit_tip[moving, None]
     wall = np.isin(tags, wall_tags)
     idxwall = np.flatnonzero(np.isin(moving, f[wall]))
     normals_wall = np.zeros_like(p)
@@ -1034,10 +1051,27 @@ def fit(p, ref, f, locked, tags):
         np.add.at(grad, local[i, (j + 1) % 3], da)
         np.add.at(grad, local[i, j - 1], db)
         np.add.at(grad, local[i, j], -da - db)
+        penalty = 0.0
+        if bends is not None:
+            pos = start[bends] + np.vstack([w, np.zeros(3)])[idx[bends]]
+            left, right = pos[:, 0] - pos[:, 1], pos[:, 2] - pos[:, 1]
+            l = np.linalg.norm(left, axis=1, keepdims=True)
+            r = np.linalg.norm(right, axis=1, keepdims=True)
+            a, b = left / l, right / r
+            cos = (a * b).sum(1, keepdims=True)
+            gap_turn = np.maximum(0, cos + np.cos(np.radians(26)))
+            dl = np.maximum(l - (tip_spacing_km - 0.01), 0)
+            dr = np.maximum(r - (tip_spacing_km - 0.01), 0)
+            penalty = 0.015 * (gap_turn**2).sum() + 0.25 * (dl**2 + dr**2).sum()
+            da = 0.03 * gap_turn * (b - cos * a) / l + 0.5 * dl * a
+            db = 0.03 * gap_turn * (a - cos * b) / r + 0.5 * dr * b
+            np.add.at(grad, idx[bends[:, 0]], da)
+            np.add.at(grad, idx[bends[:, 1]], -da - db)
+            np.add.at(grad, idx[bends[:, 2]], db)
         u = w / limit
         gr = grad[:-1]
         gr = (gr - np.where(length > 1, u * (gr * u).sum(1, keepdims=True), 0)) / length
-        return 0.5 * (gap @ gap + 1e-11 * (z @ z)), tangent(gr).ravel() + 1e-11 * z
+        return penalty + 0.5 * (gap @ gap + 1e-11 * (z @ z)), tangent(gr).ravel() + 1e-11 * z
 
     sol = minimize(
         loss,
@@ -1116,6 +1150,235 @@ wall_tags = [
     i for i, (side, mat, _) in enumerate(groups) if side in ("East", "West") and mat in (3, 4, 5, 6)
 ]
 p, ref, f, c, history = refine(points, reference, tri, codes, groups, curves)
+
+
+# %% Round the deep termination after the shared interfaces pass their first repair.
+def red_green(p, ref, f, tags, curves, marked):
+    # If a transition would create a sliver, split all three sides instead.
+    from collections import defaultdict
+
+    adj = defaultdict(list)
+    local = np.flatnonzero(np.isin(f, marked).any(1))
+    for i in local:
+        for edge in zip(f[i], f[i, [1, 2, 0]]):
+            adj[tuple(sorted(edge))].append(i)
+    edges = set(map(tuple, marked))
+    while True:
+        touched = sorted({i for edge in edges for i in adj[edge]})
+        if not touched:
+            raise ValueError("Tip edges missing from surface network")
+        ids = np.array(sorted(edges))
+        lookup = {tuple(row): k + len(p) for k, row in enumerate(ids)}
+        xyz = np.vstack((p, p[ids].mean(1)))
+        new = []
+        parent = []
+        for i in touched:
+            a, b, c = f[i]
+            u, v, w = [lookup.get(tuple(sorted(pair))) for pair in [(a, b), (b, c), (c, a)]]
+            if u and v and w:
+                children = [(a, u, w), (b, v, u), (c, w, v), (u, v, w)]
+            else:
+                while not u or w:
+                    a, b, c = b, c, a
+                    u, v, w = v, w, u
+                if not v:
+                    children = [(a, u, c), (u, b, c)]
+                elif np.linalg.norm(xyz[u] - xyz[c]) < np.linalg.norm(xyz[a] - xyz[v]):
+                    children = [(a, u, c), (u, v, c), (u, b, v)]
+                else:
+                    children = [(a, u, v), (a, v, c), (u, b, v)]
+            new.extend(children)
+            parent.extend([i] * len(children))
+        new = np.array(new)
+        parent = np.array(parent)
+        bad = np.unique(parent[sj(xyz, new) <= 0.2000001])
+        if not len(bad):
+            break
+        extra = (
+            set(map(tuple, np.sort(f[bad][:, [[0, 1], [1, 2], [2, 0]]].reshape(-1, 2), axis=1)))
+            - edges
+        )
+        if not extra:
+            raise ValueError("Invalid parent")
+        outside = np.setdiff1d(np.flatnonzero(np.isin(f, list(extra)).any(1)), local)
+        for i in outside:
+            for edge in zip(f[i], f[i, [1, 2, 0]]):
+                adj[tuple(sorted(edge))].append(i)
+        local = np.r_[local, outside]
+        edges.update(extra)
+    keep = np.ones(len(f), bool)
+    keep[touched] = False
+    for name, path in curves.items():
+        children = []
+        for a, b in path:
+            m = lookup.get(tuple(sorted((a, b))))
+            children.extend([(a, m), (m, b)] if m else [(a, b)])
+        curves[name] = np.array(children)
+    return (
+        xyz,
+        np.vstack((ref, ref[ids].mean(1))),
+        np.vstack((f[keep], new)),
+        np.r_[tags[keep], tags[parent]],
+    )
+
+
+def tip_path(points, edges, exterior):
+    from collections import defaultdict
+
+    adj = defaultdict(list)
+    depth = R - np.linalg.norm(points, axis=1)
+    for i, j in edges[~np.isin(edges, exterior).all(1)]:
+        adj[i].append(j)
+        adj[j].append(i)
+    # Follow the deepest continuous branch to its 300 km transitions or side walls.
+    i = max(adj, key=lambda v: depth[v])
+
+    def walk(j):
+        path = [i, j]
+        while len(adj[path[-1]]) == 2 and depth[path[-1]] > 300:
+            if len(path) > len(adj):
+                raise ValueError("Closed deep tip")
+            path.append(next(k for k in adj[path[-1]] if k != path[-2]))
+        return path
+
+    if len(adj[i]) == 1:
+        return np.array(walk(adj[i][0]))
+    a, b = map(walk, adj[i])
+    return np.array(a[::-1] + b[1:])
+
+
+def tip_stats(p, path):
+    u = np.diff(p[path], axis=0)
+    h = np.linalg.norm(u, axis=1)
+    v = u / h[:, None]
+    turn = np.degrees(np.arccos(np.clip((v[1:] * v[:-1]).sum(1), -1, 1)))
+    return dict(
+        edges=len(u),
+        median_km=float(np.median(h)),
+        longest_km=float(h.max()),
+        max_turn=float(turn.max()),
+        sharp=int((turn > 45).sum()),
+    )
+
+
+def tip_refine(p, ref, f, tags, curves):
+    exterior = np.unique(f[np.array([int(row[2]) == 0 for row in groups])[tags]])
+    keys = ("SlabEdge", "MohoEdge", "SlabTip")
+    paths = [tip_path(p, curves[k], exterior) for k in keys]
+    before = {k: tip_stats(p, path) for k, path in zip(keys, paths)}
+    for key, path in zip(keys, paths):
+        curves["Deep" + key] = np.column_stack((path[:-1], path[1:]))
+    for step in range(10):
+        marked = []
+        for key in keys:
+            edge = curves["Deep" + key]
+            length = np.linalg.norm(p[edge[:, 0]] - p[edge[:, 1]], axis=1)
+            marked.extend(edge[length > tip_spacing_km])
+        if not marked:
+            break
+        p, ref, f, tags = red_green(p, ref, f, tags, curves, np.unique(np.sort(marked), axis=0))
+        print("Tip refinement", step, len(marked), "edges", len(f), "faces")
+
+    fixed = np.unique(f[np.array([int(row[2]) == 0 for row in groups])[tags]])
+    raw = p.copy()
+    # Round each 3D corner with a tangent quadratic Bezier segment.
+    # Its midpoint offset is bounded by 3.88 / 4 km before clipping to
+    # the remaining displacement budget at each vertex.
+    after = []
+    for k, path in zip(keys, paths):
+        chain = curves["Deep" + k]
+        ids = np.r_[chain[:, 0], chain[-1, 1]]
+        x = raw[ids]
+        arc = np.r_[0, np.linalg.norm(np.diff(x, axis=0), axis=1).cumsum()]
+        delta = np.zeros_like(x)
+        at = dict(zip(ids, range(len(ids))))
+        for a, b, h in zip(path, path[1:], path[2:]):
+            u, v = raw[a] - raw[b], raw[h] - raw[b]
+            l, r = np.linalg.norm(u), np.linalg.norm(v)
+            direction = u / l + v / r
+            length = min(0.45 * min(l, r), 3.88 / max(np.linalg.norm(direction), 1e-6))
+            dist = np.abs(arc - arc[at[b]])
+            delta += np.maximum(length - dist[:, None], 0) ** 2 / (4 * length) * direction
+        delta[np.isin(ids, fixed)] = 0
+        delta[[0, -1]] = 0
+        scale = np.maximum(0.000001, 0.9999 - np.linalg.norm(ref[ids] - raw[ids], axis=1))
+        delta *= np.minimum(1, scale / np.maximum(1e-10, np.linalg.norm(delta, axis=1)))[:, None]
+        p[ids] += delta
+        after.append(ids)
+
+    delta = p - raw
+    active = np.flatnonzero(np.linalg.norm(delta, axis=1) > 0)
+    lock = np.unique(np.r_[fixed, np.concatenate(after)])
+    local = cKDTree(raw[active]).query(raw, distance_upper_bound=20)[0] < 20
+    select = local[f].any(1)
+    area = f[select]
+    limit_tip = np.minimum(0.55, np.maximum(0.000001, 0.9999 - np.linalg.norm(raw - ref, axis=1)))
+
+    lock = np.union1d(lock, np.flatnonzero(~local))
+    for step in range(6):
+        p = fit(p, raw, area, lock, tags[select], limit_tip)
+        q = sj(p, f)
+        cross = intersecting(p, area)
+        bad = np.unique(np.r_[area[cross].ravel(), f[q <= 0.2].ravel()])
+        print("Tip fit", len(cross), "crossings", q.min(), "minimum", len(bad), "vertices")
+        if not len(bad):
+            break
+        if len(cross):
+            ids = np.unique(area[cross])
+            p[ids] = raw[ids]
+            lock = np.union1d(lock, ids)
+        if step > 1:
+            near = np.unique(f[np.isin(f, bad).any(1)])
+            p[near] = raw[near] + 0.65 * (p[near] - raw[near])
+    for step in range(40):
+        q = sj(p, area)
+        if q.min() > 0.2:
+            break
+        bad = np.unique(area[q <= 0.2])
+        p[bad] = raw[bad] + 0.55 * (p[bad] - raw[bad])
+
+    p = polish_tip(p, raw, ref, f, tags, fixed, after)
+    np.testing.assert_array_equal(p[fixed], raw[fixed])
+    change = float(np.linalg.norm(p - raw, axis=1).max())
+    refined = {k: tip_stats(p, path) for k, path in zip(keys, after)}
+    report("06_tip", before=before, after=refined, maximum_move_km=change)
+    if change > 1 or any(
+        a["longest_km"] > tip_spacing_km or a["max_turn"] > 30 for a in refined.values()
+    ):
+        raise ValueError("Deep tip exceeded spacing, turn or movement limit")
+    np.savez(
+        out / "06_tip_curves.npz",
+        **{k: p[path] for k, path in zip(keys, after)},
+        **{"old_" + k: raw[path] for k, path in zip(keys, paths)},
+    )
+    return p, ref, f, tags
+
+
+def polish_tip(p, raw, ref, f, tags, fixed, after):
+    # Optimise only the remaining tight bends and their incident triangles.
+    bends = np.vstack([np.lib.stride_tricks.sliding_window_view(path, 3) for path in after])
+    limit = np.maximum(0.000001, 0.9999 - np.linalg.norm(raw - ref, axis=1))
+    for step in range(4):
+        v = p[bends[:, [0, 2]]] - p[bends[:, 1, None]]
+        length = np.linalg.norm(v, axis=2)
+        dot = np.sum(v[:, 0] * v[:, 1], axis=1) / length.prod(1)
+        hot = bends[(dot > -np.cos(np.radians(28))) | (length.max(1) > tip_spacing_km)]
+        low = f[sj(p, f) <= 0.2]
+        near = np.unique(np.r_[hot.ravel(), low.ravel()])
+        print("Tip bends", len(hot), "poor faces", len(low))
+        if not len(near):
+            break
+        moving = np.unique(f[np.isin(f, near).any(1)])
+        active = np.isin(f, moving).any(1)
+        turns = bends[np.isin(bends, moving).any(1)]
+        p = fit(p, raw, f[active], fixed, tags[active], limit, moving, turns)
+
+    return p
+
+
+curves["MohoEdge"] = boundary_edges(f[c == groups.index(("SlabMoho", 3, 4))])
+p, ref, f, c = tip_refine(p, ref, f, c, curves)
+del curves["MohoEdge"]  # Only the deep part is a separate geological label.
 
 
 def object_labels(f, c, groups):
@@ -1201,6 +1464,127 @@ view(
     ],
     True,
 )
+
+
+# %% Inspect the actual 3D termination and the sharpest original bend.
+def view_tip(skin):
+    directory = out / "deep_tip"
+    directory.mkdir(exist_ok=True)
+    data = np.load(out / "06_tip_curves.npz")
+    plot = pv.Plotter(shape=(1, 2), window_size=(1600, 720), border=False)
+    plot.set_background("#f5f9fc")
+    wall = (
+        skin["SlabMantleContact"].astype(bool) & ~skin["SlabLithosphereBottom"].astype(bool)
+    ) | (skin["SlabCrustMantleContact"].astype(bool) & ~skin["SlabCrustTop"].astype(bool))
+    top = data["SlabEdge"]
+    base = data["SlabTip"]
+    # Exclude the lateral and shallow ends from the deep-tip view.
+    cells = skin.regular_faces[wall]
+    proximity = cKDTree(np.vstack([top, base, data["MohoEdge"]])).query(skin.points[cells].mean(1))[
+        0
+    ]
+    tip = poly(skin.points, cells[proximity < 90])
+    tip.cell_data["scaled_jacobian"] = skin["scaled_jacobian"][wall][proximity < 90]
+    tip.save(directory / "end_surface.vtp")
+    plot.add_mesh(tip, color="#b6cbd1", lighting=True, smooth_shading=False)
+    for key, color in [("SlabEdge", "#086b83"), ("MohoEdge", "#c19022"), ("SlabTip", "#bd482c")]:
+        curve = pv.lines_from_points(data[key])
+        curve.save(directory / (key + ".vtp"))
+        plot.add_mesh(curve, color=color, line_width=4, lighting=False)
+    plot.add_text("Deep slab termination", font_size=18, color="#183449")
+    center = top.mean(0)
+    radial = center / np.linalg.norm(center)
+    plot.camera_position = [center + np.array([0, 0, 6000]) + radial * 800, center, radial]
+    plot.enable_parallel_projection()
+    plot.reset_camera()
+    plot.camera.zoom(1.2)
+    plot.subplot(0, 1)
+    plot.set_background("#f5f9fc")
+    old = data["old_SlabTip"]
+    tangents = np.diff(old, axis=0)
+    tangents /= np.linalg.norm(tangents, axis=1, keepdims=True)
+    i = 1 + np.argmin((tangents[:-1] * tangents[1:]).sum(1))
+    center = old[i]
+    normal = np.cross(tangents[i - 1], tangents[i])
+    normal /= np.linalg.norm(normal)
+    line = base[np.linalg.norm(base - center, axis=1) < 9]
+    plot.add_mesh(
+        pv.lines_from_points(
+            np.array([center - 8 * tangents[i - 1], center, center + 8 * tangents[i]])
+        ),
+        color="#687d8c",
+        line_width=3,
+        label="Original",
+    )
+    plot.add_mesh(pv.lines_from_points(line), color="#bd482c", line_width=5, label="Rounded")
+    plot.add_mesh(pv.PolyData(line), color="#bd482c", point_size=10, render_points_as_spheres=True)
+    plot.add_text(
+        "Slab base    /    original and rounded", position=(24, 652), font_size=16, color="#183449"
+    )
+    plot.add_text("Original", position=(24, 64), font_size=14, color="#526376")
+    plot.add_text("Rounded", position=(24, 24), font_size=14, color="#bd482c")
+    mid = center + (tangents[i] - tangents[i - 1]) * 2.5
+    plot.camera_position = [mid + normal * 60, mid, tangents[i] - tangents[i - 1]]
+    plot.enable_parallel_projection()
+    plot.camera.parallel_scale = 7.5
+    plot.reset_camera_clipping_range()
+    plot.screenshot(directory / "tip.png")
+    plot.trame.export_html(directory / "tip.html")
+    if plot.notebook:
+        from IPython.display import display, Image
+
+        display(Image(filename=str(directory / "tip.png")))
+    elif not plot.off_screen:
+        plot.show()
+    plot.close()
+
+
+view_tip(skin)
+
+
+# %% Compare the fitted interfaces with the independent UW2 point clouds.
+# The archived cubed-sphere frame was rotated. Only undo it for this check.
+def compare_archive(skin, source, corners, profile_count):
+    files = {
+        "OceanicMoho": "oc_crustal_surface",
+        "OceanicLAB": "oc_litho_surface",
+        "UpperPlateBottom": "up_plate_volume",
+        "SlabCrustTop": "sum_5up_top_layer_surface",
+        "SlabCrustBottom": "sum_crustal_volume",
+        "SlabLithosphereBottom": "sum_litho_volume",
+    }
+    result = {}
+    co, si = np.cos(np.radians(16)), np.sin(np.radians(16))
+    for label, file in files.items():
+        a = np.loadtxt(source.parent / "uw_surfaces" / (file + ".txt"), delimiter=",")
+        if file.startswith("sum_") and file.endswith("volume"):
+            a = a[profile_count:]
+        radius = R * np.linalg.norm(a, axis=1)
+        ll = np.degrees(np.arctan2(a[:, :2], a[:, 2:])) @ np.array(
+            [[co, -si], [si, co]]
+        ) + corners.mean(0)
+        sample = xyz(ll) * radius[:, None]
+        if label == "UpperPlateBottom":
+            sample, ll = sample[radius < R - 0.01], ll[radius < R - 0.01]
+        surface = poly(skin.points, skin.regular_faces[skin[label].astype(bool)])
+        _, near = surface.find_closest_cell(sample, return_closest_point=True)
+        error = np.linalg.norm(near - sample, axis=1)
+        result[label] = dict(
+            samples=len(error),
+            over_1km=int((error > 1).sum()),
+            peak_lon_lat=ll[error.argmax()].tolist(),
+            median_km=float(np.median(error)),
+            p95_km=float(np.percentile(error, 95)),
+            maximum_km=float(error.max()),
+        )
+    report("07_archive", **result)
+    return result
+
+
+if "--surfaces-only" in sys.argv:
+    compare_archive(skin, source, corners, len(profiles))
+    raise SystemExit(0)
+
 
 # %% 7. Fill each region from the identical shared triangles and verify every face.
 
@@ -1407,6 +1791,17 @@ def assemble():
     return np.vstack(vertices), np.vstack(blocks), np.concatenate(materials)
 
 
+if "--check-fills" in sys.argv:
+    # Test exact conformity independently of the expensive repair passes.
+    compare_archive(skin, source, corners, len(profiles))
+    trials = {}
+    for k in (3, 4, 6, 1, 2, 5):
+        ids, inv = np.unique(f[(pairs_new == k).any(1)], return_inverse=True)
+        _, _, trial = fill(p[ids], inv.reshape(-1, 3), 80 if k == 6 else 20, 1, False)
+        trials[str(k)] = trial
+        report("06_gmsh_check", **trials)
+    raise SystemExit(0)
+
 X, T, regions = assemble()
 
 
@@ -1595,45 +1990,6 @@ def save_plate_surfaces(skin):
 
 
 save_plate_surfaces(skin)
-
-
-# %% Compare the fitted interfaces with the independent UW2 point clouds.
-# The archived cubed-sphere frame was rotated. Only undo it for this check.
-def compare_archive(skin, source, corners, profile_count):
-    files = {
-        "OceanicMoho": "oc_crustal_surface",
-        "OceanicLAB": "oc_litho_surface",
-        "UpperPlateBottom": "up_plate_volume",
-        "SlabCrustTop": "sum_5up_top_layer_surface",
-        "SlabCrustBottom": "sum_crustal_volume",
-        "SlabLithosphereBottom": "sum_litho_volume",
-    }
-    result = {}
-    co, si = np.cos(np.radians(16)), np.sin(np.radians(16))
-    for label, file in files.items():
-        a = np.loadtxt(source.parent / "uw_surfaces" / (file + ".txt"), delimiter=",")
-        if file.startswith("sum_") and file.endswith("volume"):
-            a = a[profile_count:]
-        radius = R * np.linalg.norm(a, axis=1)
-        ll = np.degrees(np.arctan2(a[:, :2], a[:, 2:])) @ np.array(
-            [[co, -si], [si, co]]
-        ) + corners.mean(0)
-        sample = xyz(ll) * radius[:, None]
-        if label == "UpperPlateBottom":
-            sample, ll = sample[radius < R - 0.01], ll[radius < R - 0.01]
-        surface = poly(skin.points, skin.regular_faces[skin[label].astype(bool)])
-        _, near = surface.find_closest_cell(sample, return_closest_point=True)
-        error = np.linalg.norm(near - sample, axis=1)
-        result[label] = dict(
-            samples=len(error),
-            over_1km=int((error > 1).sum()),
-            peak_lon_lat=ll[error.argmax()].tolist(),
-            median_km=float(np.median(error)),
-            p95_km=float(np.percentile(error, 95)),
-            maximum_km=float(error.max()),
-        )
-    report("07_archive", **result)
-    return result
 
 
 archive = compare_archive(skin, source, corners, len(profiles))

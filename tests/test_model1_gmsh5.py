@@ -115,3 +115,37 @@ def test_continuous_horizon(name):
     assert (counts == 2).all()
     # Each interior edge must appear exactly once in each direction.
     assert len(np.unique(edges, axis=0)) == len(edges)
+
+
+def test_deep_tip_resolution_and_geometry():
+    folder = OUT.parent / "tip_2p5km"
+    if not (folder / "06_tip.json").exists():
+        pytest.skip("Generate the deep-tip surfaces first")
+    pv = pytest.importorskip("pyvista")
+    report = json.loads((folder / "06_tip.json").read_text())
+    checks = json.loads((folder / "06_surfaces.json").read_text())
+    assert report["maximum_move_km"] <= 1
+    assert checks["intersections"] == 0
+    assert max(checks["sampled_errors_km"].values()) <= 1
+    assert all(r["open"] == r["nonmanifold"] == 0 for r in checks["shells"].values())
+    surface = pv.read(folder / "06_interfaces.vtp")
+    assert surface.cell_quality("scaled_jacobian")["scaled_jacobian"].min() > 0.2
+    assert surface["DisplacementKm"].max() <= 1
+    faces = surface.regular_faces
+    with np.load(folder / "06_curves.npz") as curves:
+        for key, label in [
+            ("SlabEdge", "SlabCrustTop"),
+            ("MohoEdge", "SlabMoho"),
+            ("SlabTip", "SlabLithosphereBottom"),
+        ]:
+            edges = curves["Deep" + key]
+            np.testing.assert_array_equal(edges[:-1, 1], edges[1:, 0])
+            ab = np.diff(surface.points[edges], axis=1)[:, 0]
+            lengths = np.linalg.norm(ab, axis=1)
+            assert lengths.min() > 0 and lengths.max() <= 2.5
+            tangents = ab / lengths[:, None]
+            assert (tangents[:-1] * tangents[1:]).sum(1).min() > np.cos(np.radians(30))
+            horizon = faces[surface[label].astype(bool)]
+            sides = np.sort(horizon[:, [[0, 1], [1, 2], [2, 0]]].reshape(-1, 2), axis=1)
+            unique, counts = np.unique(sides, axis=0, return_counts=True)
+            assert set(map(tuple, np.sort(edges, axis=1))) <= set(map(tuple, unique[counts == 1]))
