@@ -566,7 +566,7 @@ if np.dot(overriding_plate.cell_normals[selected][0], direction[sf[0, 0]]) < 0:
     sf = sf[:, ::-1]
 
 
-def shifted_columns(scale):
+def shifted_columns(scale, column_thickness):
     levels = [slab_top]
     for j in range(2):
         shift = offset[:, j, :2] * scale[:, None]
@@ -576,7 +576,7 @@ def shifted_columns(scale):
         inward = wall_shift * (uv - 0.5) < 0
         taper = np.maximum(taper, inward * np.clip((roof[:, None] - 350) / 200, 0, 1))
         shift = (wall_shift * taper) @ wall_frame
-        vertical = np.sqrt(np.maximum(thickness[:, j] ** 2 - (shift**2).sum(1) * 110**2, 0))
+        vertical = np.sqrt(np.maximum(column_thickness[:, j] ** 2 - (shift**2).sum(1) * 110**2, 0))
         # Restrict the tip to the observed basal extent before local repair.
         if j == 1:
             vertical = np.minimum(vertical, base_limit - roof)
@@ -598,7 +598,30 @@ def jacobians(levels):
     )
 
 
-levels = shifted_columns(blend)
+# %% Blend total thickness across the trench before constructing the dipping columns.
+# Use the same spherical reference surface for every column, independent of slab depth.
+transition_km = 18.0
+trench_edges = boundary_edges(sf)
+trench_edges = trench_edges[np.isin(trench_edges, join).all(axis=1)]
+assert len(trench_edges) == line.n_cells
+unblended_base = shifted_columns(blend, thickness)[2]
+blended = thickness.copy()
+blended[:, 1] = uw.meshing.blend_plate_thickness(
+    direction * R, thickness[:, 1], trench_edges, width=transition_km
+)
+np.testing.assert_array_equal(blended[join, 1], thickness[join, 1])
+assert (blended[:, 1] > blended[:, 0]).all()
+change = blended[:, 1] - thickness[:, 1]
+print(
+    "Thickness blend (km)",
+    transition_km,
+    "columns",
+    np.count_nonzero(change),
+    "largest change (km)",
+    np.abs(change).max(),
+)
+levels = shifted_columns(blend, blended)
+blended_base = levels[2].copy()
 # %% Keep the top and the shared trench fixed while untangling local folds.
 # The wedge Jacobian is linear across each triangular section and quadratic
 # through its thickness. Bound its three Bernstein coefficients at each corner.
@@ -1770,29 +1793,84 @@ for name, color in [("SundaTrench", "#172c43"), ("SlabTip", "#562453")]:
 show(plot, "geological_objects", direction=radial + np.array([0, 0, 3]))
 
 
-# %% Locate sharp bends along the lithosphere base before and after fitting.
-# Both maps use the same colour range and the same 965 trench edges.
-plot = pv.Plotter(shape=(1, 2), window_size=(1400, 790))
-for col, (x, title) in enumerate([(original_xyz, "Before"), (X, "Reconstructed")]):
+# %% Isolate the effect of thickness blending before untangling or smoothing.
+# Shared incoming columns and the cross-section plane are identical in both runs.
+raw_lab = horizons[2].copy()
+raw_lab[slab_ids] = unblended_base
+fitted_lab = raw_lab.copy()
+fitted_lab[slab_ids] = blended_base
+for title, coords in (("Sampled", raw_lab), ("Blended", fitted_lab)):
+    angles = join_angles(coords, plate_tri, seam)
+    print(title, "LAB trench angles (median, p95 in degrees)", np.percentile(angles, [50, 95]))
+
+plot = pv.Plotter(window_size=(1200, 770))
+window = (-34, 66, -3, 1, -142, -74)
+for z in (85, 105, 125):
+    plot.add_mesh(pv.Line((-34, 0, -z), (66, 0, -z)), color="#cbd5e1", line_width=1)
+    plot.add_point_labels(
+        [[-40.0, 0.0, -z]],
+        [f"{z} km"],
+        shape=None,
+        show_points=False,
+        text_color="#34465b",
+        always_visible=True,
+        font_size=17,
+    )
+for x, label in [(-24, "Incoming plate"), (38, "Slab")]:
+    plot.add_point_labels(
+        [[float(x), 0.0, -77.0]],
+        [label],
+        shape=None,
+        show_points=False,
+        text_color="#34465b",
+        always_visible=True,
+        font_size=19,
+    )
+plot.add_mesh(pv.Line((0, 0, -82), (0, 0, -129)), color="#8d9aaa", line_width=2)
+plot.add_point_labels(
+    [[0.0, 0.0, -77.0]],
+    ["Trench"],
+    shape=None,
+    show_points=False,
+    text_color="#34465b",
+    always_visible=True,
+    font_size=17,
+)
+for coords, color, label, size in [
+    (raw_lab, "#d05a36", "Sampled", 8),
+    (fitted_lab, "#006e80", "Blended", 4),
+]:
+    profile = section_line(coords, plate_tri).clip_box(bounds=window, invert=False)
+    if label == "Blended":
+        profile.points[:, 1] -= 0.1
+    plot.add_mesh(profile, color=color, lighting=False, line_width=size, label=label)
+plot.add_text("Sumatra   /   Lithosphere base across the trench", font_size=16, color="#253b51")
+show(plot, "thickness_blend", direction=(0, -1, 0), scale=42)
+
+
+# %% Compare the same trench edges through each stage of reconstruction.
+stages = [(raw_lab, "Sampled"), (fitted_lab, "Blended"), (X[lab], "Final mesh")]
+plot = pv.Plotter(shape=(1, 3), window_size=(1800, 730))
+for col, (x, title) in enumerate(stages):
     plot.subplot(0, col)
     plot.set_background("#f6f8fa")
-    edges = lab[seam]
-    angle = join_angles(x, lab[plate_tri], edges)
+    edges = seam
+    angle = join_angles(x, plate_tri, edges)
     path = pv.PolyData(x, lines=np.column_stack((np.full(len(edges), 2), edges))).clean()
     path.cell_data["Bend (degrees)"] = angle
     plot.add_mesh(
-        pv.PolyData.from_regular_faces(x, lab[plate_tri]).clean(), color="#dfe6e9", lighting=False
+        pv.PolyData.from_regular_faces(x, plate_tri).clean(), color="#dfe6e9", lighting=False
     )
     plot.add_mesh(
-        path.tube(radius=20),
+        path.tube(radius=32),
         scalars="Bend (degrees)",
-        cmap="inferno",
+        cmap="plasma",
         clim=(0, 90),
         lighting=False,
-        show_scalar_bar=col == 0,
+        show_scalar_bar=col == 1,
         scalar_bar_args=dict(color="#253b51", fmt="%.0f", position_y=0.02),
     )
-    plot.add_text(f"{title}    /    Median {np.median(angle):.1f}°", font_size=15, color="#253b51")
+    plot.add_text(f"{title}    /    Median {np.median(angle):.1f}°", font_size=13, color="#253b51")
     plot.view_vector(radial, viewup=(0, 0, 1))
     plot.enable_parallel_projection()
     plot.reset_camera()
