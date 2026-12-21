@@ -1,4 +1,4 @@
-# Slab interfaces in UW3
+# Sumatra subduction zone in UW3
 
 ## First test — anisotropic weak zone
 
@@ -59,6 +59,10 @@ Review Gmsh GitLab issues [#3263](https://gitlab.onelab.info/gmsh/gmsh/-/issues/
 [#3432](https://gitlab.onelab.info/gmsh/gmsh/-/issues/3432),
 [#3483](https://gitlab.onelab.info/gmsh/gmsh/-/issues/3483),
 [#3522](https://gitlab.onelab.info/gmsh/gmsh/-/issues/3522).
+
+## Mesh quality repair
+
+- [ ] Investigate why the minimum scaled Jacobian on the directly refined Sumatra mesh drops from 0.025110 to 0.019391 and then 0.010205 as `min_scaled_jacobian` increases from 0.025 to 0.05 and 0.1 in `improve_mesh_quality()`.
 
 ## Meeting preparation
 
