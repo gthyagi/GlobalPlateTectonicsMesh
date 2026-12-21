@@ -58,12 +58,13 @@ def build_surface():
 
 
 # The tip target leaves a small margin below 2.5 km. The smallest requested size wins.
-def refine(face, tip, rate, growth):
+def refine(face, tip, rate, growth, surface_band=(10, 10)):
     field = mesh.field
     fields = [shell.radial_field(rate)]
-    for name, tag, size, sampling in [
-        ("SurfacesList", face, 10, 60),
-        ("CurvesList", tip, 2.45, 200),
+    # Keep the outer extent of the original size ramp when widening the fine band.
+    for name, tag, size, width, reference, sampling in [
+        ("SurfacesList", face, *surface_band, 10, 60),
+        ("CurvesList", tip, 2.45, 2.45, 2.45, 200),
     ]:
         dist = field.add("Distance")
         field.setNumbers(dist, name, [tag])
@@ -73,8 +74,8 @@ def refine(face, tip, rate, growth):
             InField=dist,
             SizeMin=size / R,
             SizeMax=120 / R,
-            DistMin=size / R,
-            DistMax=(size + (120 - size) / growth) / R,
+            DistMin=width / R,
+            DistMax=(reference + (120 - reference) / growth) / R,
         ).items():
             field.setNumber(local, key, value)
         fields.append(local)
@@ -84,12 +85,14 @@ def refine(face, tip, rate, growth):
 
 
 # %% Gmsh skips Netgen for embedded entities. Use the native tetrahedral optimiser.
-def generate(path, *, geometry=build_surface, rate=0.18, growth=0.2, threshold=0.6):
+def generate(
+    path, *, geometry=build_surface, rate=0.18, growth=0.2, threshold=0.6, surface_band=(10, 10)
+):
     try:
         shell.start_shell()
         shell.close_shell()
         face, tip = geometry()
-        refine(face, tip, rate=rate, growth=growth)
+        refine(face, tip, rate=rate, growth=growth, surface_band=surface_band)
         shell.generate(1)
         x, c, _ = shell.arrays()
         before = planar.measure(pv.UnstructuredGrid({10: c}, x))
@@ -109,6 +112,8 @@ def generate(path, *, geometry=build_surface, rate=0.18, growth=0.2, threshold=0
             gmsh=gmsh.__version__,
             radial_grading=rate,
             local_grading=growth,
+            surface_size_km=surface_band[0],
+            surface_band_km=surface_band[1],
             optimize_threshold=threshold,
             generated=before,
             optimized=after,
@@ -150,7 +155,7 @@ def straight_tip(y):
     return axis + radius * radial(end) + y[:, None] * north
 
 
-def free_tip(dm, sheet, nodes, report, tip_curve=straight_tip):
+def free_tip(dm, sheet, nodes, report, tip_curve=straight_tip, north_limits=(-120, 120)):
     tag = dm.getStratumIS("SlabTip", 8)
     ids = tag.getIndices().copy()
     lo, hi = dm.getDepthStratum(1)
@@ -176,7 +181,7 @@ def free_tip(dm, sheet, nodes, report, tip_curve=straight_tip):
     assert {tuple(e) for e in np.sort(chain, axis=1)} == {tuple(e) for e in np.sort(pairs, axis=1)}
     points = xyz[ordered]
     y = R * points @ north
-    np.testing.assert_allclose(y[[0, -1]], [-120, 120], rtol=0, atol=1.0e-6)
+    np.testing.assert_allclose(y[[0, -1]], north_limits, rtol=0, atol=1.0e-6)
     tip_error = np.linalg.norm(R * points - tip_curve(y), axis=1).max()
     assert tip_error < 1.0e-6
     report["tip_vertex_error_km"] = float(tip_error)
@@ -188,7 +193,15 @@ def free_tip(dm, sheet, nodes, report, tip_curve=straight_tip):
 
 
 # %% Only publish meshes that also pass after UW3 import.
-def run(*, folder=output, shape_check=check_curve, tip_curve=straight_tip, **settings):
+def run(
+    *,
+    folder=output,
+    shape_check=check_curve,
+    tip_curve=straight_tip,
+    north_limits=(-120, 120),
+    tip_check=None,
+    **settings,
+):
     folder.mkdir(exist_ok=True, parents=True)
     with TemporaryDirectory() as tmp:
         path = Path(tmp) / "mesh.msh"
@@ -199,10 +212,12 @@ def run(*, folder=output, shape_check=check_curve, tip_curve=straight_tip, **set
             report["volume"]["minimum"], report["optimized"]["minimum"], atol=1e-10
         )
         sheet = shape_check(sheet, report)
-        tip = free_tip(model.dm, sheet, nodes, report, tip_curve)
+        tip = free_tip(model.dm, sheet, nodes, report, tip_curve, north_limits)
         depth = R * (1 - np.linalg.norm(tip.points, axis=1))
         tip.point_data["DepthKm"] = depth
         report["tip_depth_range_km"] = [float(depth.min()), float(depth.max())]
+        if tip_check is not None:
+            tip_check(tip, report)
         grid.save(folder / "volume.vtu")
         sheet.save(folder / "interface.vtp")
         tip.save(folder / "tip.vtp")
