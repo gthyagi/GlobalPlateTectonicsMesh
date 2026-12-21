@@ -1,7 +1,5 @@
 # Global Plate Tectonics Mesh
 
-## The problem
-
 Slab2 maps the curved surface of a subducting plate. To model how easily the
 plates move past one another, we want to represent that surface as a **weak zone**
 in a spherical Underworld3 (UW3) mantle mesh.
