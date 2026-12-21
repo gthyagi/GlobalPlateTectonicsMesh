@@ -35,7 +35,8 @@ try:
 finally:
     gmsh.finalize()
 source = Path.home() / "phd_tg/phd_b2023/model_shapes_3d/model_83_120_-18_25_rot/qgis_files"
-out = root / "output/model_1/tip_2p5km"
+baseline = root / "output/model_1/tip_2p5km"
+out = root / "output/model_1/slab_base_2p5km"
 tip_spacing_km = 2.5
 out.mkdir(parents=True, exist_ok=True)
 R = 6371.0
@@ -351,12 +352,23 @@ def slab_samples(layer):
 profiles = np.stack(
     [slab_samples(k) for k in ("top_layer", "bot_layer_-30", "bot_layer_var")], axis=1
 )
-x, y, z = profiles[:, 0].T
-keep = (x >= 83) & (x <= 124) & (y >= -15) & (y <= 22.5)
-# The deep edge of the archived LAB was clipped independently.
-bx, by, bz = profiles[:, 2].T
-base_limit = bz[(by <= 22.5) & Polygon(box).contains_points(profiles[:, 2, :2])].max()
-profiles = profiles[keep & Polygon(box).contains_points(profiles[:, 0, :2])]
+
+
+# create_uw_surfaces.ipynb selects each horizon independently. An offset
+# profile can cross the eastern wall even when its top is inside the domain.
+def clip_horizon(samples):
+    x, y, _ = samples.T
+    return (
+        (x >= 83)
+        & (x <= 124)
+        & (y >= -15)
+        & (y <= 22.5)
+        & Polygon(box).contains_points(samples[:, :2])
+    )
+
+
+clouds = [layer[clip_horizon(layer)] for layer in profiles.transpose(1, 0, 2)]
+profiles = profiles[clip_horizon(profiles[:, 0])]
 top_samples = profiles[:, 0]
 print(f"{len(profiles):,} paired slab profiles")
 
@@ -448,8 +460,6 @@ def dipping(j, thickness):
     shift = offset[:, j, :2] * fade[slab_ids, None]
     dep = roof.copy()
     dep[slab_ids] += np.sqrt(np.maximum(thickness**2 - (shift**2).sum(1) * 110**2, 0))
-    if j == 1:
-        dep = np.minimum(dep, base_limit)
     p = directions * (R - dep[:, None])
     p[slab_ids] = xyz(ll[slab_ids] + shift) * (R - dep[slab_ids, None])
     p[seam] = directions[seam] * (R - incoming[seam, j, None])
@@ -463,6 +473,82 @@ sl_top = directions * (R - roof[:, None])
 sl_m = dipping(0, slab_thickness[:, 0])
 sl_b = dipping(1, slab_thickness[:, 1])
 raw_b = dipping(1, base)
+
+
+# %% Reconstruct the eastern dip from independent Moho and base samples.
+# The east wall removes the across-wall component of a profile. Its tangential
+# offset is physical and must not be added to the radial depth.
+def east_patch():
+    # Independently clip each dipping layer, as in the archived Model 1 workflow.
+    rim = np.unique(boundary_edges(slab_faces))
+    span = np.linalg.norm(frame, axis=1) * km
+    x = (1 - uv[:, 0]) * span[0]
+    active = slab_ids[(x[slab_ids] < 400) & (separation[slab_ids] > 0.01)]
+    j = np.searchsorted(slab_ids, active)
+    # Replace the former 1.65 degree wall taper, blending to the interior
+    # across 215 km. Keep the existing trench transition.
+    weight = np.clip((400 - x[active]) / 215, 0, 1) * np.clip(separation[active] / 160, 0, 1)
+    tip = np.isin(active, rim) & ~np.isin(active, outer) & (roof[active] > 400)
+    east = active[np.isin(active, outer)]
+    tip |= active == east[roof[east].argmax()]
+    for k, layer in [(1, sl_m), (2, sl_b)]:
+        cloud = clouds[k]
+        uvz = (cloud[:, :2] - sw) @ np.linalg.inv(frame)
+        a = (1 - uvz[:, 0]) * span[0]
+        y = uvz[:, 1] * span[1]
+        d = cloud[:, 2]
+        # Interpolate in a dipping cross section, avoiding the vertical projection of steep profiles.
+        projected = (ll[active] + offset[j, k - 1, :2] - sw) @ np.linalg.inv(frame)
+        s0 = projected[:, 1] * span[1] + sampled[j, k, 2]
+        xq = x[active]
+        dist, nn = cKDTree(np.c_[a, y + d]).query(np.c_[xq, s0], k=12)
+        w = 1 / (dist**2 + 1)
+        w /= w.sum(1)[:, None]
+        v = (w * y[nn]).sum(1)
+        dep = (w * d[nn]).sum(1)
+        # Locate the deep envelope in a narrow cross section. At the wall
+        # restrict the search to the last sample row (about 5 km spacing).
+        for q in np.where(tip)[0]:
+            choose = np.where(abs(a - xq[q]) < (4 if xq[q] < 1 else 12))[0]
+            if not len(choose):
+                raise ValueError("Missing samples at the eastern tip")
+            i = choose[np.argmax(d[choose])]
+            v[q], dep[q] = y[i], d[i]
+        xy = sw + np.c_[uv[active, 0], v / span[1]] @ frame
+        target = xyz(xy) * (R - dep[:, None])
+        for g in [layer] if k == 1 else [layer, raw_b]:
+            g[active] += (target - g[active]) * weight[:, None]
+
+
+east_patch()
+
+
+# The coarser interior footprint misses some deep extrema. Use the nearest
+# deep envelope within 60 km, penalising distant samples. Partial radial
+# and lateral steps preserve the curved rim where full projection folds it.
+def fit_deep_envelope():
+    x = (1 - uv[:, 0]) * np.linalg.norm(frame[0]) * km
+    rim = np.unique(boundary_edges(slab_faces))
+    pick = rim[(roof[rim] > 480) & (x[rim] > 190) & (x[rim] < 1880)]
+    q = clouds[2]
+    xyzq = xyz(q[:, :2]) * (R - q[:, 2, None])
+    for node in pick:
+        unit = sl_b[node] / np.linalg.norm(sl_b[node])
+        near = np.flatnonzero((np.linalg.norm(xyzq - sl_b[node], axis=1) < 60) & (q[:, 2] > 500))
+        if not len(near):
+            continue
+        d = np.linalg.norm(xyzq[near] - sl_b[node], axis=1)
+        k = near[np.argmax(q[near, 2] - 0.25 * d)]
+        if q[k, 2] < R - np.linalg.norm(sl_b[node]):
+            continue
+        shift = xyzq[k] - sl_b[node]
+        radial = unit @ shift
+        for a in [sl_b, raw_b]:
+            a[node] += 0.7 * radial * unit + 0.23 * (shift - radial * unit)
+
+
+fit_deep_envelope()
+
 assert np.linalg.norm(sl_b - raw_b, axis=1).max() <= 1
 
 
@@ -605,6 +691,76 @@ sl_top[near] = cap[near] = plate[0, near] = mid
 
 
 # %% 4. Store each interface once. Use identical node IDs along every seam.
+def east_mantle(points, refs, groups):
+    # Re-triangulate the mantle side in along-wall distance and depth.
+    # Keep all boundary edges verbatim so neighbouring labels remain conforming.
+    key = ("East", 6, 0)
+    rows = np.vstack(groups[key])
+    r = np.linalg.norm(points, axis=1)
+    # Replace the local mantle patch below 120 km on the Sumatra side.
+    # The Cartesian z window spans the southern end and its transition.
+    sel = (
+        (r[rows].min(1) < R - 120)
+        & (points[rows, 2].mean(1) > -1180)
+        & (points[rows, 2].mean(1) < -270)
+    )
+    edges = boundary_edges(rows[sel])
+    adj = {}
+    for a, b in edges:
+        adj.setdefault(a, []).append(b)
+        adj.setdefault(b, []).append(a)
+    if any(len(v) != 2 for v in adj.values()):
+        raise ValueError("side loops")
+    remaining = set(adj)
+    length = np.linalg.norm(frame[1]) * km
+    gmsh.initialize()
+    try:
+        gmsh.option.setNumber("General.Terminal", 0)
+        gmsh.model.add("East")
+        geo = gmsh.model.geo
+        node_map = {}
+        while remaining:
+            a = min(remaining)
+            path = [a, adj[a][0]]
+            while path[-1] != a:
+                path.append(next(v for v in adj[path[-1]] if v != path[-2]))
+            remaining.difference_update(path)
+            q = points[path[:-1]]
+            lonlat = np.degrees(
+                np.c_[np.arctan2(q[:, 1], q[:, 0]), np.arcsin(q[:, 2] / r[path[:-1]])]
+            )
+            v = ((lonlat - sw) @ np.linalg.inv(frame))[:, 1] * length
+            xy = np.c_[v, R - r[path[:-1]]]
+            loop = [geo.addPoint(x, y, 0) for x, y in xy]
+            seg = [geo.addLine(i, j) for i, j in zip(loop, loop[1:] + loop[:1])]
+            for line in seg:
+                geo.mesh.setTransfiniteCurve(line, 2)
+            geo.addPlaneSurface([geo.addCurveLoop(seg)])
+            node_map.update(zip(loop, path))
+        geo.synchronize()
+        mesh = gmsh.model.mesh
+        gmsh.option.setNumber("Mesh.MeshSizeMax", 40)
+        gmsh.option.setNumber("Mesh.Algorithm", 6)
+        mesh.generate(2)
+        tags, coords, _ = mesh.getNodes()
+        _, el = mesh.getElementsByType(2)
+        idx = np.full(tags.max().item() + 1, -1)
+        for i, j in node_map.items():
+            idx[mesh.getNodes(0, i)[0]] = j
+        new = idx[tags] < 0
+        y, dep, _ = coords.reshape(-1, 3)[new].T
+        extra = xyz(se + np.outer(y / length, ne - se)) * (R - dep[:, None])
+        idx[tags[new]] = len(points) + np.arange(len(extra))
+        panel = idx[el].reshape(-1, 3)
+        if boundary_set(panel) != set(map(tuple, edges)):
+            raise ValueError("wall mismatch")
+        groups[key] = [rows[~sel], panel]
+        refs.extend(extra)
+        return np.vstack([points, extra])
+    finally:
+        gmsh.finalize()
+
+
 def network():
     from collections import defaultdict
 
@@ -657,7 +813,14 @@ def network():
                 layers[v].update((ids[a, v], ids[b, v]))
     columns = {}
     for v, lev in layers.items():
-        order = sorted(lev, key=lambda i: -np.linalg.norm(pts[i]))
+        # At steep contacts the LAB can be shallower than its paired Moho
+        # vertex. Use the geological layer order, even for an overturned end.
+        ordered = (
+            (uv[v, 0] > 0.99999 or (uv[v, 0] > 0.85 and roof[v] > 250))
+            and v in slab_ids
+            and v not in seam
+        )
+        order = sorted(lev) if ordered else sorted(lev, key=lambda i: -np.linalg.norm(pts[i]))
         col = [order[0]]
         for a, b in zip(order, order[1:]):
             length = np.linalg.norm(pts[a] - pts[b])
@@ -726,6 +889,7 @@ def network():
             else:
                 key = ("SlabCrustMantleContact", 3, 6) if k == 3 else ("SlabMantleContact", 4, 6)
             put(key, list(bridge(i, j, a, b)))
+    points = east_mantle(points, refs, groups)
     f = np.vstack([np.vstack(g) for g in groups.values()])
     codes = np.repeat(np.arange(len(groups)), [sum(map(len, g)) for g in groups.values()])
     keep, inv = np.unique(f, return_inverse=True)
@@ -937,6 +1101,12 @@ def split_long(p, ref, f, tags, curves):
     return np.vstack([p, p[marked].mean(1)]), np.vstack([ref, ref[marked].mean(1)]), new, groups
 
 
+def east_fit(points):
+    # The reconstructed east wing has steep, widely spaced facets. Give it
+    # more of the existing 1 km repair budget while retaining the west limit.
+    return np.degrees(np.arctan2(points[:, 1], points[:, 0])) > 116
+
+
 def swap(p, f, tags, curves):
     q = sj(p, f)
     hot = np.unique(f[q <= 0.21])
@@ -967,7 +1137,11 @@ def swap(p, f, tags, curves):
         & (prev <= 0.205)
         & (
             height
-            < np.where(tags[i] == lab_tag, 0.03, np.where(tags[i] == upper_base_tag, 0.7, 1.4))
+            < np.where(
+                tags[i] == lab_tag,
+                np.where(east_fit(p[a]), 0.45, 0.03),
+                np.where(tags[i] == upper_base_tag, 0.7, 1.4),
+            )
         )
         & (r > 0)
         & (r < 1)
@@ -1004,7 +1178,11 @@ def fit(p, ref, f, locked, tags, limit_tip=None, moving=None, bends=None):
     start = p.copy()
     start[moving] = ref[moving]
     normals = np.cross(p[g[:, 1]] - p[g[:, 0]], p[g[:, 2]] - p[g[:, 0]])
-    limit = np.where(np.isin(moving, np.unique(f[tags == lab_tag])), 0.35, 0.9999)[:, None]
+    limit = np.where(
+        np.isin(moving, np.unique(f[tags == lab_tag])),
+        np.where(east_fit(p[moving]), 0.98, 0.35),
+        0.9999,
+    )[:, None]
     if limit_tip is not None:
         limit = limit_tip[moving, None]
     wall = np.isin(tags, wall_tags)
@@ -1542,6 +1720,124 @@ def view_tip(skin):
 view_tip(skin)
 
 
+# %% Compare the same archived UW2 samples with both triangulations.
+def compare_slab_base(surface, sample, ll, near, error):
+    previous = baseline / "06_interfaces.vtp"
+    if not previous.exists():
+        print("Previous 2.5 km run unavailable. See 07_archive.json for absolute residuals.")
+        return
+    old = pv.read(previous)
+    prior = poly(old.points, old.regular_faces[old["SlabLithosphereBottom"].astype(bool)])
+    _, old_near = prior.find_closest_cell(sample, return_closest_point=True)
+    old_error = np.linalg.norm(old_near - sample, axis=1)
+    i = old_error.argmax()
+    depth = R - np.linalg.norm(sample, axis=1)
+    anchor = sample[i]
+    # Use a common camera and scale. Anchor the comparison at the old maximum.
+    radial = anchor / np.linalg.norm(anchor)
+    east = np.cross([0.0, 0.0, 1.0], radial)
+    east /= np.linalg.norm(east)
+    north = np.cross(radial, east)
+    look = east + 0.72 * north - 0.30 * radial
+    center = anchor + radial * 55 + north * 48 - east * 58
+    subset = np.linalg.norm(sample - anchor, axis=1) < 285
+    cloud = pv.PolyData(sample)
+    cloud["BeforeKm"] = old_error
+    cloud["AfterKm"] = error
+    cloud["DepthKm"] = depth
+    cloud.save(out / "base_residuals.vtp")
+    plot = pv.Plotter(shape=(1, 2), window_size=(1700, 800), border=False)
+    metrics = {}
+    for col, (name, mesh, q, closest) in enumerate(
+        [("Before", prior, old_error, old_near), ("Corrected", surface, error, near)]
+    ):
+        j = q.argmax()
+        metrics[name] = dict(
+            samples=len(q),
+            original_site_km=float(q[i]),
+            maximum_km=float(q[j]),
+            peak_lon_lat=ll[j].tolist(),
+            median_km=float(np.median(q)),
+            p95_km=float(np.percentile(q, 95)),
+            over_1km=int((q > 1).sum()),
+            over_20km=int((q > 20).sum()),
+            east_p95_km=float(np.percentile(q[subset], 95)),
+        )
+        plot.subplot(0, col)
+        plot.set_background("#f4f7fa")
+        patch = mesh.extract_cells(
+            np.linalg.norm(mesh.points[mesh.regular_faces].mean(1) - anchor, axis=1) < 350
+        )
+        patch = patch.clip(normal=radial, origin=anchor + radial * 148)
+        plot.add_mesh(
+            patch,
+            color="#68b1c4",
+            show_edges=True,
+            edge_color="#377386",
+            opacity=0.70,
+            lighting=False,
+        )
+        plot.add_mesh(
+            pv.PolyData(sample[subset & (((sample - anchor) @ radial) < 148)]),
+            color="#354657",
+            point_size=4,
+            lighting=False,
+        )
+        plot.add_mesh(pv.Line(anchor, closest[i]), color="#b33622", line_width=9, lighting=False)
+        plot.add_mesh(pv.Sphere(radius=4.2, center=anchor), color="#ef792b", lighting=False)
+        plot.add_text(
+            f"{name}    /    {q[i]:.2f} km", position=(32, 715), font_size=23, color="#122f46"
+        )
+        plot.add_text(
+            "Distance to the original worst-fit sample",
+            position=(32, 672),
+            font_size=13,
+            color="#354657",
+        )
+        plot.add_text(
+            "Orange point    PhD sample      /      Blue    slab base",
+            position=(32, 26),
+            font_size=12,
+            color="#354657",
+        )
+        plot.camera_position = [center + look * 1500, center, radial]
+        plot.enable_parallel_projection()
+        plot.camera.parallel_scale = 180
+        plot.reset_camera_clipping_range()
+    plot.link_views()
+    plot.screenshot(out / "base_comparison.png")
+    plot.trame.export_html(out / "base_comparison.html")
+    if plot.notebook:
+        from IPython.display import display, Image
+
+        display(Image(filename=str(out / "base_comparison.png")))
+    elif not plot.off_screen:
+        plot.show()
+    plot.close()
+    # A corresponding column can move much farther than the nearest surface.
+    # Report that separately from subsequent quality-repair displacements.
+    changes = {}
+    if (baseline / "03_inputs.npz").exists():
+        with np.load(baseline / "03_inputs.npz") as old_inputs, np.load(
+            out / "03_inputs.npz"
+        ) as current:
+            if np.array_equal(old_inputs["top"], current["top"]) and np.array_equal(
+                old_inputs["slab_faces"], current["slab_faces"]
+            ):
+                ids = np.unique(current["slab_faces"])
+                for layer in ["sl_top", "sl_m", "sl_b"]:
+                    distance = np.linalg.norm(old_inputs[layer][ids] - current[layer][ids], axis=1)
+                    changes[layer] = dict(
+                        max_km=float(distance.max()), over_1km=int((distance > 1).sum())
+                    )
+    report(
+        "base_comparison",
+        site_lon_lat_depth=[*ll[i].tolist(), float(depth[i])],
+        column_changes=changes,
+        **metrics,
+    )
+
+
 # %% Compare the fitted interfaces with the independent UW2 point clouds.
 # The archived cubed-sphere frame was rotated. Only undo it for this check.
 def compare_archive(skin, source, corners, profile_count):
@@ -1569,6 +1865,8 @@ def compare_archive(skin, source, corners, profile_count):
         surface = poly(skin.points, skin.regular_faces[skin[label].astype(bool)])
         _, near = surface.find_closest_cell(sample, return_closest_point=True)
         error = np.linalg.norm(near - sample, axis=1)
+        if label == "SlabLithosphereBottom":
+            compare_slab_base(surface, sample, ll, near, error)
         result[label] = dict(
             samples=len(error),
             over_1km=int((error > 1).sum()),

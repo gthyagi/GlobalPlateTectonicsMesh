@@ -6,7 +6,7 @@ Use the original `model_shapes_3d/model_83_120_-18_25_rot/` files as a reference
 
 ## Deep tip at 2.5 km
 
-The new run writes to `output/model_1/tip_2p5km/`. Use the command below to
+The corrected run writes to `output/model_1/slab_base_2p5km/`. Use the command below to
 rebuild only the surfaces. Replace `--surfaces-only` with `--check-fills` to
 test Gmsh conformity in all six volumes before volume optimisation.
 
@@ -19,6 +19,25 @@ a side wall or crosses 300 km depth. It bisects shared edges to a maximum spacin
 of 2.5 km and rounds the corners within the existing 1 km displacement budget.
 The 2.5 km spacing applies to the three deep curves. The surrounding surfaces
 and volume interiors retain variable resolution.
+
+The PhD notebook clips each horizon independently. At the eastern wall, the old
+reconstruction converted lateral offset into depth and capped the result at
+694.72 km. The corrected profiles remove that cap. Open `base_comparison.html`
+to inspect the change against the archived samples.
+
+Across 79,315 base samples, the original worst error fell from 62.68 to 0.51 km.
+The 95th percentile fell from 6.69 to 4.05 km. The maximum is now 18.48 km at
+106.20° E, 9.28° S. Rebuilding the profiles moved corresponding input points by
+up to 157.40 km on the base and 64.14 km on the Moho, including motion along the
+surface. The 1 km local adjustment limit applies after reconstruction.
+
+All 385,906 triangles exceed 0.2 scaled Jacobian, with no detected intersections.
+All six shells close and match their trial fills. Before optimisation, 88,018 of
+3,023,073 tetrahedra still score at or below 0.2.
+
+## Earlier tip-only run
+
+The following results describe `output/model_1/tip_2p5km/`.
 
 | Deep curve | Largest turn before | Largest turn after | Longest edge after |
 |---|---:|---:|---:|
@@ -92,12 +111,11 @@ The minimum is 0.001051. Two cells are below 0.01.
 
 The largest local vertex adjustment is 0.9999 km. The independent PhD comparison shows
 a slab-base median error of 0.373 km, a 95th percentile of 6.69 km and a maximum of
-62.68 km near 121.41° E, 7.84° S. The reconstruction itself needs correction.
+62.68 km near 121.41° E, 7.84° S. See the corrected run above.
 
 ## Next experiments
 
-- [ ] Reconstruct the slab rim and base from their own archived contours. Compare
-  paired and independently clipped extents, offsets near side walls and the deep tip.
+- [ ] Investigate the remaining 18.48 km slab-base mismatch near 106.20° E, 9.28° S.
   Recheck the upper plate base and the oceanic age discontinuities before filling.
 - [ ] Rebuild the contact front around 30 convex wedges below 8.13°.
   For a tetrahedron at an edge with angle θ, the scaled Jacobian cannot exceed

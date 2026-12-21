@@ -117,8 +117,28 @@ def test_continuous_horizon(name):
     assert len(np.unique(edges, axis=0)) == len(edges)
 
 
-def test_deep_tip_resolution_and_geometry():
-    folder = OUT.parent / "tip_2p5km"
+def test_archived_slab_base_correction():
+    folder = OUT.parent / "slab_base_2p5km"
+    if not (folder / "base_comparison.json").exists():
+        pytest.skip("Generate both versions of the slab base first")
+    pv = pytest.importorskip("pyvista")
+    cloud = pv.read(folder / "base_residuals.vtp")
+    before, after = cloud["BeforeKm"], cloud["AfterKm"]
+    assert cloud.n_points == 79315
+    assert before.max() > 60 and after[before.argmax()] < 1
+    assert after.max() < 20
+    assert np.percentile(after, 95) < np.percentile(before, 95)
+    archive = json.loads((folder / "07_archive.json").read_text())
+    assert after.max() == pytest.approx(archive["SlabLithosphereBottom"]["maximum_km"])
+    with np.load(folder / "03_inputs.npz") as inputs:
+        ids = np.unique(inputs["slab_faces"])
+        depth = 6371 - np.linalg.norm(inputs["sl_b"][ids], axis=1)
+        assert not np.isclose(depth, 694.720284, atol=1e-5, rtol=0).any()
+
+
+@pytest.mark.parametrize("run", ["tip_2p5km", "slab_base_2p5km"])
+def test_deep_tip_resolution_and_geometry(run):
+    folder = OUT.parent / run
     if not (folder / "06_tip.json").exists():
         pytest.skip("Generate the deep-tip surfaces first")
     pv = pytest.importorskip("pyvista")
