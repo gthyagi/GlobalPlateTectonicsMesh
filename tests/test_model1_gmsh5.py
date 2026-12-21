@@ -160,7 +160,35 @@ def test_shallow_java_basal_join():
         np.testing.assert_array_equal(new["sl_b"][deep], old["sl_b"][deep])
 
 
-@pytest.mark.parametrize("run", ["tip_2p5km", "slab_base_2p5km", "java_base_2p5km"])
+def test_java_termination_contour():
+    previous = OUT.parent / "java_base_2p5km"
+    folder = OUT.parent / "java_tip_2p5km"
+    if not (folder / "base_comparison.json").exists():
+        pytest.skip("Generate the deep Java tip and its reference run first")
+    pv = pytest.importorskip("pyvista")
+    archive = pv.read(previous / "base_residuals.vtp")
+    before = archive["AfterKm"]
+    i = before.argmax()
+    assert before[i] == pytest.approx(17.64065, abs=0.001)
+    assert archive["DepthKm"][i] > 680
+    skin = pv.read(folder / "06_interfaces.vtp")
+    base = skin.extract_cells(skin["SlabLithosphereBottom"].astype(bool))
+    _, closest = base.find_closest_cell(archive.points, return_closest_point=True)
+    after = np.linalg.norm(archive.points - closest, axis=1)
+    local = np.linalg.norm(archive.points - archive.points[i], axis=1) < 65
+    assert after[i] < 1 and after.max() < before.max()
+    assert np.percentile(after[local], 95) < 0.5 * np.percentile(before[local], 95)
+    with np.load(previous / "03_inputs.npz") as old, np.load(folder / "03_inputs.npz") as new:
+        for key in ("sl_top", "sl_m", "oc_b", "trench_edges", "slab_faces"):
+            np.testing.assert_array_equal(new[key], old[key])
+        changed = np.any(new["sl_b"] != old["sl_b"], axis=1)
+        assert changed.any()
+        assert np.all(6371 - np.linalg.norm(old["sl_b"][changed], axis=1) > 650)
+
+
+@pytest.mark.parametrize(
+    "run", ["tip_2p5km", "slab_base_2p5km", "java_base_2p5km", "java_tip_2p5km"]
+)
 def test_deep_tip_resolution_and_geometry(run):
     folder = OUT.parent / run
     if not (folder / "06_tip.json").exists():

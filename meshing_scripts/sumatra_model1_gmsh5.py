@@ -35,8 +35,8 @@ try:
 finally:
     gmsh.finalize()
 source = Path.home() / "phd_tg/phd_b2023/model_shapes_3d/model_83_120_-18_25_rot/qgis_files"
-baseline = root / "output/model_1/slab_base_2p5km"
-out = root / "output/model_1/java_base_2p5km"
+baseline = root / "output/model_1/java_base_2p5km"
+out = root / "output/model_1/java_tip_2p5km"
 tip_spacing_km = 2.5
 out.mkdir(parents=True, exist_ok=True)
 R = 6371.0
@@ -548,6 +548,49 @@ def fit_deep_envelope():
 
 
 fit_deep_envelope()
+
+
+# %% Restore the deep Java termination from the archived contour and profiles.
+def fit_java_tip():
+    archive = source.parents[2] / "data_sets/Slab2_AComprehe/Slab2Distribute_Mar2018"
+    contour = np.loadtxt(
+        archive / "Slab2_CONTOURS/sum_slab2_dep_02.23.18_contours.in", comments=">"
+    )
+    guide = contour[(contour[:, 2] == -640) & (contour[:, 0] > 110) & (contour[:, 0] < 112)]
+    # The deepest continuous top contour here is 640 km. Follow the last
+    # sampled row in each 0.05 degree column to its paired basal endpoint.
+    top, base = profiles[:, 0], profiles[:, 2]
+    use = np.where((top[:, 2] > 600) & (cKDTree(guide[:, :2]).query(top[:, :2])[0] < 0.22))[0]
+    cols = np.round(top[use, 0], 2)
+    last = [q[top[q, 2].argmax()] for lon in np.unique(cols) for q in [use[cols == lon]]]
+    samples = base[last]
+    rim = np.unique(boundary_edges(slab_faces))
+    lon = np.degrees(np.arctan2(sl_b[rim, 1], sl_b[rim, 0]))
+    for k, x in zip(rim, lon):
+        if not 110 < x < 111.55 or R - np.linalg.norm(sl_b[k]) < 650:
+            continue
+        # Keep along-strike order. Penalise distant extrema to avoid
+        # assigning two coarse rim vertices to the same deep sample.
+        scale = np.pi * np.linalg.norm(sl_b[k, :2]) / 180
+        distance = (samples[:, 0] - x) * scale
+        near = abs(distance) < 16
+        dep = np.max(samples[near, 2] - distance[near] ** 2 / 22)
+        # Fit latitude against longitude and depth on the steep limb.
+        # Projecting vertically onto this part of the slab is ambiguous.
+        dx = (base[:, 0] - x) * scale
+        dz = base[:, 2] - dep
+        section = (abs(dx) < 17) & (abs(dz) < 42) & (top[:, 2] > 600)
+        design = np.c_[np.ones(section.sum()), dx[section], dz[section]]
+        coeff, _, rank, _ = np.linalg.lstsq(design, base[section, 1], rcond=None)
+        if rank != 3:
+            raise ValueError("Insufficient deep Java profile coverage")
+        y = coeff[0]
+        target = np.array([x, y, dep])
+        point = xyz(target[None, :2])[0] * (R - target[2])
+        sl_b[k] = raw_b[k] = point
+
+
+fit_java_tip()
 
 
 # %% Fit the basal join to the shallow end of the archived dipping profiles.
@@ -1800,8 +1843,8 @@ def compare_slab_base(surface, sample, ll, near, error):
     east = np.cross([0.0, 0.0, 1.0], radial)
     east /= np.linalg.norm(east)
     north = np.cross(radial, east)
-    look = 0.5 * east - north + 0.52 * radial
-    center = anchor + north * 16
+    look = 0.80 * east - 0.52 * north - 0.30 * radial
+    center = anchor + radial * 16
     subset = np.linalg.norm(sample - anchor, axis=1) < 65
     cloud = pv.PolyData(sample)
     cloud["BeforeKm"] = old_error
@@ -1830,7 +1873,7 @@ def compare_slab_base(surface, sample, ll, near, error):
         patch = mesh.extract_cells(
             np.linalg.norm(mesh.points[mesh.regular_faces].mean(1) - anchor, axis=1) < 68
         )
-        patch = patch.clip(normal=radial, origin=anchor + radial * 148)
+        patch = patch.clip(normal=radial, origin=anchor + radial * 44)
         plot.add_mesh(
             patch,
             color="#68b1c4",
@@ -1840,7 +1883,7 @@ def compare_slab_base(surface, sample, ll, near, error):
             lighting=False,
         )
         plot.add_mesh(
-            pv.PolyData(sample[subset & (((sample - anchor) @ radial) < 148)]),
+            pv.PolyData(sample[subset & (((sample - anchor) @ radial) < 44)]),
             color="#354657",
             point_size=4,
             lighting=False,
@@ -1864,7 +1907,7 @@ def compare_slab_base(surface, sample, ll, near, error):
         )
         plot.camera_position = [center + look * 1500, center, radial]
         plot.enable_parallel_projection()
-        plot.camera.parallel_scale = 52
+        plot.camera.parallel_scale = 66
         plot.reset_camera_clipping_range()
     plot.link_views()
     plot.screenshot(out / "base_comparison.png")

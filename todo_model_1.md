@@ -6,7 +6,7 @@ Use the original `model_shapes_3d/model_83_120_-18_25_rot/` files as a reference
 
 ## Deep tip at 2.5 km
 
-The current run writes to `output/model_1/java_base_2p5km/`. Use the command below to
+The current run writes to `output/model_1/java_tip_2p5km/`. Use the command below to
 rebuild only the surfaces. Replace `--surfaces-only` with `--check-fills` to
 test Gmsh conformity in all six volumes before volume optimisation.
 
@@ -20,7 +20,19 @@ of 2.5 km and rounds the corners within the existing 1 km displacement budget.
 The 2.5 km spacing applies to the three deep curves. The surrounding surfaces
 and volume interiors retain variable resolution.
 
-## Shallow Java join
+## Deep Java termination
+
+The archived 640 km contour in `sum_slab2_dep_02.23.18_contours.in` identifies
+the deep limb. The final top samples and their paired variable-thickness base
+coordinates define the rim. Five basal vertices moved by up to 28.06 km
+before refinement. The input trench, slab top and Moho stayed fixed.
+
+At 110.77° E, 6.52° S the distance to the archived sample fell from 17.64 km
+to 8.2 m. Within 65 km the 95th percentile fell from 14.45 to 3.50 km.
+Open `base_comparison.html` to compare with `java_base_2p5km/`. All 385,466
+triangles exceed 0.2 scaled Jacobian. The volume mesh has yet to be rebuilt.
+
+## Earlier shallow Java join
 
 The slab base extends seaward of the surface trench. Fitting the shared basal
 join between 102° E and 110° E reduced the error at 106.20° E, 9.28° S from
@@ -130,7 +142,7 @@ a slab-base median error of 0.373 km, a 95th percentile of 6.69 km and a maximum
 
 ## Next experiments
 
-- [ ] Investigate the 17.64 km deep rim mismatch near 110.77° E, 6.52° S.
+- [ ] Investigate the 17.44 km discrepancy near 119.73° E, 11.51° S at 144 km depth.
   Review the oceanic and slab base overlap along Java.
   Recheck the upper plate base and the oceanic age discontinuities before filling.
 - [ ] Rebuild the contact front around 30 convex wedges below 8.13°.
