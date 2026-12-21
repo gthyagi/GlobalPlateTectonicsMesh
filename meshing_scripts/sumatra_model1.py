@@ -1141,6 +1141,7 @@ def solid_layers():
 
 
 # %% Use two crustal layers and four lithospheric mantle layers.
+upper_base = bot.copy()
 upper = stack(bot, top, up, 36)
 wedge = stack(slab_top, bot, slab_faces, 34)
 for t in (upper, wedge):
@@ -1474,6 +1475,79 @@ def validate_faces(tets, n_vertices, n_exterior):
 
 cells = np.vstack(parts)
 validate_faces(cells, len(X), len(skin))
+# %% Keep the full geological surfaces separate from material-pair contacts.
+# Each interface inherits the same vertex IDs on both sides of the trench.
+ocean = plate_tri[:ocean_count]
+moho = end + n + np.arange(n)
+lab = start - n + np.arange(n)
+upper_faces = up[(depth[up] > 0).any(axis=1)]
+horizon = dict(
+    OceanicCrustTop=pids[ocean],
+    OceanicCrustBottom=moho[ocean],
+    OceanicLithosphereBottom=lab[ocean],
+    SlabCrustTop=pids[slab],
+    SlabCrustBottom=moho[slab],
+    SlabLithosphereBottom=lab[slab],
+    UpperPlateTop=upper_faces,
+    UpperPlateBottom=upper_base[upper_faces],
+)
+for contact in ("SlabCrustTop", "UpperPlateBottom"):
+    assert np.isin(keys(pairs[2, 4]), keys(horizon[contact])).all()
+
+
+def edge_keys(edges):
+    a, b = np.sort(edges, axis=1).T
+    return a * len(X) + b
+
+
+slab_rim = rim(pids[slab])
+at_trench = np.isin(edge_keys(slab_rim), edge_keys(rim(pids[ocean])))
+edge = slab_rim[~at_trench]
+on_wall = (walls(X[edge.ravel()]).reshape(-1, 2, 4) < 1e-6).all(1).any(1)
+# Model 1 terminates on a free downdip rim or at the regional side walls.
+curves = dict(SundaTrench=slab_rim[at_trench], SlabEdge=edge, SlabTip=edge[~on_wall])
+assert len(curves["SundaTrench"]) == line.n_cells
+print("Polyline edges", {k: len(v) for k, v in curves.items()})
+
+# %% Reconstruct radial depths without moving the exterior or open slab rim.
+# Count the megathrust once. Keep the flat upper-plate base outside the contact.
+pinned = np.zeros(len(X), bool)
+pinned[skin] = True
+for ids_layer in (pids, moho, lab):
+    pinned[rim(ids_layer[plate_tri])] = True
+faces_to_fit = np.vstack([ids_layer[plate_tri] for ids_layer in (pids, moho, lab)])
+original_xyz = X.copy()
+X = uw.meshing.reconstruct_horizons(original_xyz, faces_to_fit, cells, fixed=pinned, max_shift=2.0)
+motion = np.linalg.norm(X - original_xyz, axis=1)
+assert motion[pinned].max() == 0
+print("Moved nodes", (motion > 1e-8).sum(), "max displacement (km)", motion.max())
+
+
+def join_angles(x, faces, seam):
+    """Dihedral angles between adjacent incoming and slab triangles."""
+    a, b, c = x[faces].transpose(1, 0, 2)
+    normals = np.cross(b - a, c - a)
+    normals /= np.linalg.norm(normals, axis=1)[:, None]
+    edges = edge_keys(faces[:, [[0, 1], [1, 2], [2, 0]]].reshape(-1, 2))
+    order = edges.argsort()
+    rows = np.searchsorted(edges[order], edge_keys(seam))
+    assert (edges[order[rows + 1]] == edge_keys(seam)).all()
+    cosine = (normals[order[rows] // 3] * normals[order[rows + 1] // 3]).sum(1)
+    return np.degrees(np.arccos(cosine.clip(-1, 1)))
+
+
+for name, layer in zip(("Top", "Moho", "LAB"), (pids, moho, lab)):
+    seam = rim(slab)
+    seam = seam[np.isin(edge_keys(seam), edge_keys(rim(ocean)))]
+    print(
+        name,
+        "median and p95 trench angles (degrees), before and after",
+        [
+            np.percentile(join_angles(x, layer[plate_tri], layer[seam]), [50, 95])
+            for x in (original_xyz, X)
+        ],
+    )
+
 region = np.repeat(np.arange(1, 7, dtype=np.int32), list(map(len, parts)))
 volume = pv.UnstructuredGrid({pv.CellType.TETRA: cells}, X)
 quality = volume.cell_quality("scaled_jacobian")["scaled_jacobian"]
@@ -1508,7 +1582,7 @@ label("Elements", 99999, np.arange(len(cells)))
 for value, name in enumerate(materials, 1):
     points = np.flatnonzero(region == value)
     label("Material", value, points)
-    label(name, 1, points)
+
 
 
 def entities(f):
@@ -1544,11 +1618,19 @@ for value, ((i, j), name) in enumerate(interfaces.items(), 11):
     codes[name] = value
     label(name, value, points)
     print(name, len(points))
-for code, name in enumerate(["OceanicPlate", "UpperPlate"], 1):
-    label(name, 1, entities(surface.regular_faces[surface["Plate"] == code]))
-d, idx = cKDTree(X).query(line.points)
-assert d.max() < 1.0e-6
-label("SundaTrench", 1, entities(idx[line.lines.reshape(-1, 3)[:, 1:]]))
+# %% Add independent object labels. A contact can belong to both horizons.
+volumes = {name: np.flatnonzero(region == i) for i, name in enumerate(materials, 1)}
+volumes["OceanicLithosphere"] = volumes["OceanicMantle"]
+volumes["SlabLithosphere"] = volumes["SlabMantle"]
+objects = uw.meshing.label_geological_objects(
+    dm,
+    polylines=curves,
+    surfaces=dict(
+        horizon, OceanicPlate=surface.regular_faces[surface["Plate"] == 1], UpperPlate=up
+    ),
+    volumes=volumes,
+)
+print("Geological labels", objects)
 model = uw.discretisation.Mesh(
     dm,
     degree=1,
@@ -1567,6 +1649,8 @@ with h5py.File(output / "conforming.h5") as checkpoint:
         assert count("Material", code) == count(name) == len(parts[code - 1])
     assert count("All_Boundaries", 1001) == len(skin)
     assert count("Elements", 99999) == len(cells)
+    for name, size in objects.items():
+        assert count(name) == size and size > 0
     assert count("SundaTrench") == line.n_cells
     for key, name in interfaces.items():
         assert count(name, codes[name]) == len(pairs[key])
@@ -1630,3 +1714,88 @@ for i, color in enumerate(palette, 1):
         plot.add_mesh(patch, color=color, lighting=False, show_edges=True, edge_color="#253b51")
 plot.add_text("Sunda trench   /   Mesh section", font_size=17, color="#253b51")
 show(plot, "conforming_trench", direction=(0, -1, 0), scale=115, legend=False)
+
+
+# %% Trace the labelled horizons through the Sumatra section.
+plot = pv.Plotter(window_size=(1250, 900))
+for i, color in enumerate(palette, 1):
+    patch = detail.extract_cells(detail["Material"] == i)
+    if patch.n_cells:
+        plot.add_mesh(patch, color=color, lighting=False, opacity=0.3)
+
+
+def section_line(x, triangles):
+    trace = pv.PolyData.from_regular_faces(x, triangles).slice(
+        normal=np.cross(centre, axis), origin=(0, 0, 0)
+    )
+    p = trace.points
+    trace.points = np.column_stack(
+        (R * np.arctan2(p @ axis, p @ centre), -np.ones(len(p)), np.linalg.norm(p, axis=1) - R)
+    )
+    return trace.clip_box(bounds=(-100, 190, -2, 0, -145, 1), invert=False)
+
+
+for layer, color, name in zip(
+    (pids, moho, lab), ("#126878", "#7a2865", "#18395a"), ("Top", "Moho", "LAB")
+):
+    triangles = layer[plate_tri]
+    plot.add_mesh(
+        section_line(original_xyz, triangles),
+        color="#9b9b9b",
+        line_width=6,
+        label="Before" if name == "Top" else None,
+    )
+    plot.add_mesh(section_line(X, triangles), color=color, line_width=3, label=name)
+plot.add_mesh(section_line(X, pairs[2, 4]), color="#cb4322", line_width=5, label="Megathrust")
+plot.add_text("Sumatra   /   Reconstructed horizons", font_size=16, color="#253b51")
+show(plot, "geological_section", direction=(0, -1, 0), scale=132)
+
+# %% View geological objects independently of the volume material IDs.
+plot = pv.Plotter(window_size=(1200, 960))
+for name, faces, color in [
+    ("Oceanic Moho", horizon["OceanicCrustBottom"], "#257595"),
+    ("Slab Moho", horizon["SlabCrustBottom"], "#ab4b64"),
+    ("Upper plate base", horizon["UpperPlateBottom"], "#e6b467"),
+    ("Megathrust", pairs[2, 4], "#d04120"),
+]:
+    if name == "Upper plate base":
+        faces = faces[~np.isin(keys(faces), keys(pairs[2, 4]))]
+    plot.add_mesh(
+        pv.PolyData.from_regular_faces(X, faces).clean(), color=color, label=name, ambient=0.4
+    )
+for name, color in [("SundaTrench", "#172c43"), ("SlabTip", "#562453")]:
+    edges = curves[name]
+    path = pv.PolyData(X, lines=np.column_stack((np.full(len(edges), 2), edges))).clean()
+    plot.add_mesh(path, color=color, line_width=4, label=name)
+show(plot, "geological_objects", direction=radial + np.array([0, 0, 3]))
+
+
+# %% Locate sharp bends along the lithosphere base before and after fitting.
+# Both maps use the same colour range and the same 965 trench edges.
+plot = pv.Plotter(shape=(1, 2), window_size=(1400, 790))
+for col, (x, title) in enumerate([(original_xyz, "Before"), (X, "Reconstructed")]):
+    plot.subplot(0, col)
+    plot.set_background("#f6f8fa")
+    edges = lab[seam]
+    angle = join_angles(x, lab[plate_tri], edges)
+    path = pv.PolyData(x, lines=np.column_stack((np.full(len(edges), 2), edges))).clean()
+    path.cell_data["Bend (degrees)"] = angle
+    plot.add_mesh(
+        pv.PolyData.from_regular_faces(x, lab[plate_tri]).clean(), color="#dfe6e9", lighting=False
+    )
+    plot.add_mesh(
+        path.tube(radius=20),
+        scalars="Bend (degrees)",
+        cmap="inferno",
+        clim=(0, 90),
+        lighting=False,
+        show_scalar_bar=col == 0,
+        scalar_bar_args=dict(color="#253b51", fmt="%.0f", position_y=0.02),
+    )
+    plot.add_text(f"{title}    /    Median {np.median(angle):.1f}°", font_size=15, color="#253b51")
+    plot.view_vector(radial, viewup=(0, 0, 1))
+    plot.enable_parallel_projection()
+    plot.reset_camera()
+    plot.camera.zoom(1.23)
+plot.link_views()
+show(plot, "trench_bends", legend=False)
