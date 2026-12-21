@@ -605,15 +605,47 @@ trench_edges = boundary_edges(sf)
 trench_edges = trench_edges[np.isin(trench_edges, join).all(axis=1)]
 assert len(trench_edges) == line.n_cells
 unblended_base = shifted_columns(blend, thickness)[2]
+# Use the depth uncertainty from the same 2018 Slab2 release as Model 1.
+# Treat it as a geometric proxy. Outside one grid spacing, keep the sample.
+unc_file = (
+    root
+    / "data/PlateTectonicsTools/Slab2_AComprehe/Slab2Distribute_Mar2018"
+    / "sum_slab2_unc_02.23.18.grd"
+)
+unc_xy, sigma = samples(unc_file, ("x", "y"))
+valid = np.isfinite(sigma) & (sigma > 0)
+distance_deg, nearest = cKDTree(unc_xy[valid]).query(slab_ll)
+uncertainty = np.where(distance_deg <= 0.05, sigma[valid][nearest], 0.0)
+
+# Keep the fixed-width prediction for a controlled comparison before meshing.
+fixed_columns = thickness.copy()
+fixed_columns[:, 1] = uw.meshing.blend_plate_thickness(
+    direction * R, thickness[:, 1], trench_edges, width=transition_km
+)
+fixed_base = shifted_columns(blend, fixed_columns)[2]
+# Use a modelling limit of 2.5 times local depth uncertainty, capped at 18 km.
+uncertainty_factor = 2.5
 blended = thickness.copy()
 blended[:, 1] = uw.meshing.blend_plate_thickness(
-    direction * R, thickness[:, 1], trench_edges, width=transition_km
+    direction * R,
+    thickness[:, 1],
+    trench_edges,
+    width=transition_km,
+    uncertainty=uncertainty,
+    top_depth=roof,
+    uncertainty_factor=uncertainty_factor,
 )
 np.testing.assert_array_equal(blended[join, 1], thickness[join, 1])
 assert (blended[:, 1] > blended[:, 0]).all()
 change = blended[:, 1] - thickness[:, 1]
+limit = np.minimum(transition_km, uncertainty_factor * uncertainty)
+assert np.all(np.abs(change) <= limit + np.spacing(thickness[:, 1]))
 print(
-    "Thickness blend (km)",
+    "Unconstrained by data, left unchanged",
+    ((uncertainty == 0) & (fixed_columns[:, 1] != thickness[:, 1])).sum(),
+)
+print(
+    "Maximum blend width (km)",
     transition_km,
     "columns",
     np.count_nonzero(change),
@@ -1797,9 +1829,11 @@ show(plot, "geological_objects", direction=radial + np.array([0, 0, 3]))
 # Shared incoming columns and the cross-section plane are identical in both runs.
 raw_lab = horizons[2].copy()
 raw_lab[slab_ids] = unblended_base
+fixed_lab = raw_lab.copy()
+fixed_lab[slab_ids] = fixed_base
 fitted_lab = raw_lab.copy()
 fitted_lab[slab_ids] = blended_base
-for title, coords in (("Sampled", raw_lab), ("Blended", fitted_lab)):
+for title, coords in (("Sampled", raw_lab), ("Fixed", fixed_lab), ("Adaptive", fitted_lab)):
     angles = join_angles(coords, plate_tri, seam)
     print(title, "LAB trench angles (median, p95 in degrees)", np.percentile(angles, [50, 95]))
 
@@ -1837,19 +1871,19 @@ plot.add_point_labels(
     font_size=17,
 )
 for coords, color, label, size in [
-    (raw_lab, "#d05a36", "Sampled", 8),
-    (fitted_lab, "#006e80", "Blended", 4),
+    (raw_lab, "#929baa", "Sampled", 10),
+    (fixed_lab, "#d05a36", "Fixed 18 km", 7),
+    (fitted_lab, "#006e80", "Adaptive", 4),
 ]:
     profile = section_line(coords, plate_tri).clip_box(bounds=window, invert=False)
-    if label == "Blended":
-        profile.points[:, 1] -= 0.1
+    profile.points[:, 1] -= {"Sampled": 0, "Fixed 18 km": 0.1, "Adaptive": 0.2}[label]
     plot.add_mesh(profile, color=color, lighting=False, line_width=size, label=label)
 plot.add_text("Sumatra   /   Lithosphere base across the trench", font_size=16, color="#253b51")
 show(plot, "thickness_blend", direction=(0, -1, 0), scale=42)
 
 
 # %% Compare the same trench edges through each stage of reconstruction.
-stages = [(raw_lab, "Sampled"), (fitted_lab, "Blended"), (X[lab], "Final mesh")]
+stages = [(fixed_lab, "Fixed 18 km"), (fitted_lab, "Adaptive"), (X[lab], "Final mesh")]
 plot = pv.Plotter(shape=(1, 3), window_size=(1800, 730))
 for col, (x, title) in enumerate(stages):
     plot.subplot(0, col)
@@ -1865,11 +1899,19 @@ for col, (x, title) in enumerate(stages):
         path.tube(radius=32),
         scalars="Bend (degrees)",
         cmap="plasma",
-        clim=(0, 90),
+        clim=(0, 30),
         lighting=False,
         show_scalar_bar=col == 1,
-        scalar_bar_args=dict(color="#253b51", fmt="%.0f", position_y=0.02),
+        scalar_bar_args=dict(title="Bend (degrees, capped at 30)", color="#253b51", fmt="%.0f", position_y=0.02),
     )
+    # Flag the sharpest fold beyond a right angle in each view.
+    if np.any(angle > 90):
+        peak = x[edges[angle.argmax()]].mean(axis=0)
+        plot.add_point_labels(
+            [peak], [f"Peak {angle.max():.1f}°"], point_color="#9b2048", point_size=12,
+            text_color="#7d1839", shape_color="#fff5f5", shape_opacity=0.92,
+            font_size=18, always_visible=True,
+        )
     plot.add_text(f"{title}    /    Median {np.median(angle):.1f}°", font_size=13, color="#253b51")
     plot.view_vector(radial, viewup=(0, 0, 1))
     plot.enable_parallel_projection()
