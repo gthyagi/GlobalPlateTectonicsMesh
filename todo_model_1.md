@@ -6,7 +6,7 @@ Use the original `model_shapes_3d/model_83_120_-18_25_rot/` files as a reference
 
 ## Deep tip at 2.5 km
 
-The current run writes to `output/model_1/east_join_2p5km/`. Use the command below to
+The current run writes to `output/model_1/blended_lab_2p5km/`. Use the command below to
 rebuild only the surfaces. Replace `--surfaces-only` with `--check-fills` to
 test Gmsh conformity in all six volumes before volume optimisation.
 
@@ -20,7 +20,31 @@ of 2.5 km and rounds the corners within the existing 1 km displacement budget.
 The 2.5 km spacing applies to the three deep curves. The surrounding surfaces
 and volume interiors retain variable resolution.
 
-## Eastern basal join
+## Shared lithospheric base
+
+The PhD notebook saves the oceanic and dipping slab bases separately. Where
+they overlap at different depths, fit one local plane to both point clouds
+using a 12 km Gaussian scale and weights adjusted for sampling density.
+Use the fit within 30 km of the trench and taper to the original geometry
+at 75 km. The two material labels share one continuous edge chain.
+
+Open `basal_section.png` and `base_comparison.html` for the eastern section.
+The comparison uses `east_join_2p5km/` as the previous run. See
+`join_quality.json` for distances to each labelled patch and the combined base.
+
+| Measure | Previous | Blended |
+|---|---:|---:|
+| 95th percentile bend across 1,359 shared edges | 77.03° | 1.30° |
+| Oceanic sample distance to its label, 95th percentile within 30 km | 13.07 km | 8.68 km |
+| Slab sample distance to its label, 95th percentile within 30 km | 12.57 km | 7.55 km |
+
+The fit trades exact sample agreement for continuity. The largest basal
+vertex shift was 38.40 km during reconstruction. The largest sample errors
+are now 24.16 km on the oceanic side and 20.54 km on the slab side in the
+north. The 1 km limit applies to subsequent quality repair. All 383,438
+surface triangles exceed 0.2. Volume validation remains open.
+
+## Earlier eastern basal join
 
 At 119.73° E, 11.51° S the archived base lies at 143.55 km depth, seaward
 of the old join. Fitting the first row of slab profiles reduced the distance
@@ -156,8 +180,7 @@ a slab-base median error of 0.373 km, a 95th percentile of 6.69 km and a maximum
 ## Next experiments
 
 - [ ] Investigate the 17.37 km discrepancy near 109.04° E, 6.15° S at 653 km depth.
-  Resolve the conflicting oceanic and slab samples near the eastern trench.
-  Review the oceanic and slab base overlap along Java.
+- [ ] Review the northern continental transition against the PhD material masks.
   Recheck the upper plate base and the oceanic age discontinuities before filling.
 - [ ] Rebuild the contact front around 30 convex wedges below 8.13°.
   For a tetrahedron at an edge with angle θ, the scaled Jacobian cannot exceed

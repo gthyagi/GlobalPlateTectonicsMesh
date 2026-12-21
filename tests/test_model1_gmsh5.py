@@ -196,8 +196,48 @@ def test_java_termination_contour():
         assert np.all(6371 - np.linalg.norm(old["sl_b"][changed], axis=1) > 650)
 
 
+def test_blended_lithosphere():
+    folder = OUT.parent / "blended_lab_2p5km"
+    if not (folder / "join_quality.json").exists():
+        pytest.skip("Generate the shared lithosphere first")
+    pv = pytest.importorskip("pyvista")
+    scores = json.loads((folder / "join_quality.json").read_text())
+    blended = scores["Blended"]
+    assert blended["p95_deg"] < 2 and blended["maximum_deg"] < 15
+    if "Before" in scores:
+        for label in ("ocean", "slab"):
+            prior = scores["Before"][label]
+            assert blended[label]["samples"] == prior["samples"]
+            assert blended[label]["label"]["p95_km"] < prior["label"]["p95_km"]
+    skin = pv.read(folder / "06_interfaces.vtp")
+    ocean, slab = [skin[key].astype(bool) for key in ("OceanicLAB", "SlabLithosphereBottom")]
+    assert not (ocean & slab).any()
+    np.testing.assert_array_equal(ocean | slab, skin["LithosphereBottom"].astype(bool))
+    faces = skin.regular_faces
+    shared = np.intersect1d(faces[ocean], faces[slab])
+    with np.load(folder / "03_inputs.npz") as inputs:
+        seam = inputs["seam"]
+        np.testing.assert_array_equal(inputs["oc_b"][seam], inputs["sl_b"][seam])
+        assert len(shared) == len(seam) == blended["edges"] + 1
+        reference = OUT.parent / "east_join_2p5km/03_inputs.npz"
+        if reference.exists():
+            with np.load(reference) as old:
+                for key in ("top", "sl_top", "sl_m", "oc_m", "trench_edges", "slab_faces"):
+                    np.testing.assert_array_equal(inputs[key], old[key])
+                deep = np.linalg.norm(old["sl_b"], axis=1) < 6371 - 300
+                np.testing.assert_array_equal(inputs["sl_b"][deep], old["sl_b"][deep])
+
+
 @pytest.mark.parametrize(
-    "run", ["tip_2p5km", "slab_base_2p5km", "java_base_2p5km", "java_tip_2p5km", "east_join_2p5km"]
+    "run",
+    [
+        "tip_2p5km",
+        "slab_base_2p5km",
+        "java_base_2p5km",
+        "java_tip_2p5km",
+        "east_join_2p5km",
+        "blended_lab_2p5km",
+    ],
 )
 def test_deep_tip_resolution_and_geometry(run):
     folder = OUT.parent / run

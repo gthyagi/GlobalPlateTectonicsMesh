@@ -35,8 +35,8 @@ try:
 finally:
     gmsh.finalize()
 source = Path.home() / "phd_tg/phd_b2023/model_shapes_3d/model_83_120_-18_25_rot/qgis_files"
-baseline = root / "output/model_1/java_tip_2p5km"
-out = root / "output/model_1/east_join_2p5km"
+baseline = root / "output/model_1/east_join_2p5km"
+out = root / "output/model_1/blended_lab_2p5km"
 tip_spacing_km = 2.5
 out.mkdir(parents=True, exist_ok=True)
 R = 6371.0
@@ -593,76 +593,88 @@ def fit_java_tip():
 fit_java_tip()
 
 
-# %% Fit the basal join to the shallow end of the archived dipping profiles.
-def fit_basal_join():
-    # The top trench stays fixed. The LAB has its own seaward footprint.
-    # Use a local tangent plane to measure the outer envelope of the samples.
+# %% Blend both archived bases along the entire trench.
+# Undo the original 16 degree rotation before fitting or checking samples.
+def archive_points(file, skip=0):
+    data = np.loadtxt(source.parent / "uw_surfaces" / (file + ".txt"), delimiter=",", skiprows=skip)
+    co, si = np.cos(np.radians(16)), np.sin(np.radians(16))
+    radius = R * np.linalg.norm(data, axis=1)
+    angles = np.degrees(np.arctan2(data[:, :2], data[:, 2:]))
+    coords = angles @ np.array([[co, -si], [si, co]]) + corners.mean(0)
+    return coords, R - radius
+
+
+def smoothstep(t):
+    x = np.clip(t, 0, 1)
+    return x * x * (3 - 2 * x)
+
+
+def transition_depth(unit, width):
+    # A shared moving plane follows both datasets. Weight samples by their
+    # represented area so the finer Slab2 grid cannot dominate the age grid.
+    query = unit * R
+    east = np.cross([0.0, 0.0, 1.0], unit)
+    east /= np.linalg.norm(east, axis=1)[:, None]
+    north = np.cross(unit, east)
+    system = np.zeros((len(unit), 3, 3))
+    rhs = np.zeros((len(unit), 3, 1))
+    for name, skip in [("oc_litho_surface", 0), ("sum_litho_volume", len(profiles))]:
+        coords, depth = archive_points(name, skip)
+        pts = xyz(coords) * R
+        tree = cKDTree(pts)
+        # Estimate local sampling density, including the denser boundary rows.
+        area = tree.query(pts, k=7)[0][:, -1] ** 2
+        for start in range(0, len(query), 512):
+            part = slice(start, start + 512)
+            dist, index = tree.query(query[part], k=256)
+            delta = pts[index] - query[part, None]
+            x = np.einsum("ijk,ik->ij", delta, east[part]) / width
+            y = np.einsum("ijk,ik->ij", delta, north[part]) / width
+            design = np.stack([np.ones_like(x), x, y], axis=2)
+            weights = area[index] * np.exp(-0.5 * (dist / width) ** 2)
+            weighted = design.transpose(0, 2, 1) * weights[:, None, :]
+            system[part] += weighted @ design
+            rhs[part] += weighted @ depth[index, None]
+    # Dampen extrapolation beyond the northern limit of the slab archive.
+    for k in (1, 2):
+        system[:, k, k] += 0.35 * system[:, 0, 0]
+    return np.linalg.solve(system, rhs)[:, 0, 0]
+
+
+def fit_basal_join(width=12):
+    # Centre the shared edge between the trench and first basal sample row.
     xy = ll * km
-    src = clouds[2]
-    samples_xy = src[:, :2] * km
-    tree = cKDTree(samples_xy)
     trace = xy[seam]
-    neighbors = trace[cKDTree(trace).query(trace, k=13)[1]]
+    boundary = cKDTree(trace)
+    neighbors = trace[boundary.query(trace, k=13)[1]]
     centered = neighbors - neighbors.mean(axis=1, keepdims=True)
     normal = np.linalg.eigh(centered.transpose(0, 2, 1) @ centered)[1][:, :, 0]
-    delta = samples_xy[tree.query(trace, k=90)[1]] - trace[:, None]
+    basal = clouds[2][:, :2] * km
+    delta = basal[cKDTree(basal).query(trace, k=90)[1]] - trace[:, None]
     normal *= -np.sign((normal * delta.mean(axis=1)).sum(axis=1))[:, None]
     across = np.einsum("ijk,ik->ij", delta, normal)
     along = np.einsum("ijk,ik->ij", delta, normal[:, ::-1] * [-1, 1])
     reach = np.maximum(0, (across - along**2 / 35).max(1))
-    # Spread the shift smoothly across both sides of the shared base.
     nodes = np.union1d(slab_ids, np.unique(ocean_faces))
-    nodes = nodes[separation[nodes] < 90]
-    dist, idx = cKDTree(trace).query(xy[nodes], k=30)
-    w = np.exp(-(dist**2 - dist[:, :1] ** 2) / (2 * 16**2))
+    nodes = nodes[separation[nodes] < 75]
+    dist, idx = boundary.query(xy[nodes], k=36)
+    w = np.exp(-(dist**2 - dist[:, :1] ** 2) / (2 * 18**2))
     w /= w.sum(1, keepdims=True)
-    shift = np.einsum("ij,ijk->ik", w, (normal * reach[:, None])[idx])
-    # On the eastern trench, averaging offsets across a stepped footprint
-    # can leave the first PhD sample row outside the reconstructed slab.
-    # Measure the missing normal reach after smoothing the displacement.
-    eastern = np.clip((ll[nodes, 0] - 118), 0, 1)
-    direction = np.einsum("ij,ijk->ik", w, normal[idx])
-    direction /= np.linalg.norm(direction, axis=1)[:, None]
-    gap = np.linalg.norm(trace[idx] - trace[idx[:, :1]], axis=2)
-    envelope = np.max(reach[idx] - gap**2 / 40, axis=1)
-    missing = envelope - np.sum(shift * direction, axis=1)
-    shift += (eastern * np.maximum(missing, 0))[:, None] * direction
-    taper = np.clip((90 - separation[nodes]) / 80, 0, 1)
-    # The eastern profile is only 64 km from the wall. Keep the wall
-    # fixed and blend over four sample intervals in this segment.
-    wall_width = 100 * (1 - eastern) + 22 * eastern
-    taper *= np.clip(wall_dist[nodes] * km / wall_width, 0, 1)
-    taper[np.isin(nodes, outer)] = 0
-    java = np.clip((ll[nodes, 0] - 102) / 1.5, 0, 1) * np.clip((110 - ll[nodes, 0]) / 1.5, 0, 1)
-    taper *= java + eastern
-    keep = taper > 0
-    nodes, shift, taper = nodes[keep], shift[keep], taper[keep]
-    # Fit a local plane in depth to avoid bias at the edge of the cloud.
-    for layer, domain in [(sl_b, slab_ids), (oc_b, np.unique(ocean_faces))]:
-        use = np.isin(nodes, domain)
-        j = nodes[use]
-        t = taper[use, None]
-        length = np.linalg.norm(layer[j], axis=1)
-        direction = layer[j] / length[:, None]
-        moved = xyz(ll[j] + shift[use] / km)
-        unit = direction + t * (moved - directions[j])
-        unit /= np.linalg.norm(unit, axis=1)[:, None]
-        depth = R - length
-        if layer is sl_b:
-            query = km * np.degrees(
-                np.c_[np.arctan2(unit[:, 1], unit[:, 0]), np.arcsin(unit[:, 2])]
-            )
-            ds, nn = tree.query(query, k=12)
-            design = np.concatenate(
-                (np.ones((*ds.shape, 1)), samples_xy[nn] - query[:, None]), axis=2
-            )
-            weighted = design.transpose(0, 2, 1) / (1 + ds[:, None] ** 2)
-            fitted = np.linalg.solve(weighted @ design, weighted @ src[nn, 2, None])[:, 0, 0]
-            depth += t[:, 0] * (fitted - depth)
-        layer[j] = unit * (R - depth[:, None])
-    oc_b[seam] = sl_b[seam]
-    active = np.intersect1d(nodes, slab_ids)
-    raw_b[active] = sl_b[active]
+    shift = 0.5 * np.einsum("ij,ijk->ik", w, (normal * reach[:, None])[idx])
+    taper = smoothstep((75 - separation[nodes]) / 45)
+    shift *= (taper * smoothstep(wall_dist[nodes] * km / 55))[:, None]
+    shift[np.isin(nodes, outer)] = 0
+    slab = np.isin(nodes, slab_ids)
+    current = np.where(slab[:, None], sl_b[nodes], oc_b[nodes])
+    length = np.linalg.norm(current, axis=1)
+    unit = current / length[:, None] + (xyz(ll[nodes] + shift / km) - directions[nodes])
+    unit /= np.linalg.norm(unit, axis=1)[:, None]
+    target = transition_depth(unit, width)
+    radius = length + taper * (R - target - length)
+    joined = unit * radius[:, None]
+    ocean = np.isin(nodes, np.unique(ocean_faces))
+    oc_b[nodes[ocean]] = joined[ocean]
+    sl_b[nodes[slab]] = raw_b[nodes[slab]] = joined[slab]
 
 
 fit_basal_join()
@@ -1851,9 +1863,7 @@ def basal_section(old, skin, anchor, ocean, slab):
     for col, mesh in enumerate((old, skin)):
         plot.subplot(0, col)
         plot.set_background("#f4f7fa")
-        plot.add_text(
-            ("Before", "Corrected")[col], position=(35, 599), font_size=22, color="#122f46"
-        )
+        plot.add_text(("Before", "Blended")[col], position=(35, 599), font_size=22, color="#122f46")
         for label, samples, color, caption, x in [
             ("OceanicLAB", ocean, "#b35921", "Oceanic base", 35),
             ("SlabLithosphereBottom", slab, "#006c86", "Slab base", 330),
@@ -1885,26 +1895,71 @@ def basal_section(old, skin, anchor, ocean, slab):
     plot.close()
 
 
-def compare_slab_base(surface, sample, ll, near, error, skin, ocean):
+def join_metrics(mesh, ocean, slab, trench):
+    # Match incident triangles by their global edge IDs on the final surface.
+    faces = mesh.regular_faces
+    patches = [faces[mesh[key].astype(bool)] for key in ("OceanicLAB", "SlabLithosphereBottom")]
+    edge_ids = []
+    for patch in patches:
+        edges = np.sort(patch[:, [[0, 1], [1, 2], [2, 0]]].reshape(-1, 2), axis=1)
+        edge_ids.append(edges[:, 0] * mesh.n_points + edges[:, 1])
+    shared, left, right = np.intersect1d(*edge_ids, return_indices=True)
+    normals = []
+    for patch, side in zip(patches, (left, right)):
+        a, b, c = mesh.points[patch[side // 3]].transpose(1, 0, 2)
+        normal = np.cross(b - a, c - a)
+        normal *= np.sign((normal * a).sum(1))[:, None]
+        normals.append(normal / np.linalg.norm(normal, axis=1)[:, None])
+    angles = np.degrees(np.arccos(np.clip((normals[0] * normals[1]).sum(1), -1, 1)))
+    result = dict(
+        edges=len(shared),
+        median_deg=float(np.median(angles)),
+        p95_deg=float(np.percentile(angles, 95)),
+        maximum_deg=float(angles.max()),
+    )
+    combined = poly(mesh.points, np.vstack(patches))
+    for label, samples, patch in zip(("ocean", "slab"), (ocean, slab), patches):
+        projected = samples * (R / np.linalg.norm(samples, axis=1))[:, None]
+        local = samples[trench.query(projected)[0] <= 30]
+        result[label] = dict(samples=len(local))
+        for key, surface in [("label", poly(mesh.points, patch)), ("combined", combined)]:
+            _, near = surface.find_closest_cell(local, return_closest_point=True)
+            residual = np.linalg.norm(local - near, axis=1)
+            result[label][key] = dict(
+                median_km=float(np.median(residual)),
+                p95_km=float(np.percentile(residual, 95)),
+                maximum_km=float(residual.max()),
+            )
+    return result
+
+
+def compare_slab_base(sample, ll, error, skin, ocean):
+    with np.load(out / "03_inputs.npz") as inputs:
+        trench = cKDTree(inputs["top"][inputs["seam"]])
+    scores = {"Blended": join_metrics(skin, ocean, sample, trench)}
     previous = baseline / "06_interfaces.vtp"
     if not previous.exists():
+        report("join_quality", **scores)
         print("Previous 2.5 km run unavailable. See 07_archive.json for absolute residuals.")
         return
     old = pv.read(previous)
+    scores["Before"] = join_metrics(old, ocean, sample, trench)
+    report("join_quality", **scores)
     prior = poly(old.points, old.regular_faces[old["SlabLithosphereBottom"].astype(bool)])
     _, old_near = prior.find_closest_cell(sample, return_closest_point=True)
     old_error = np.linalg.norm(old_near - sample, axis=1)
-    i = old_error.argmax()
+    # Revisit the eastern overlap at the same PhD profile as the prior run.
+    i = cKDTree(ll).query([119.73374, -11.51209])[1]
     depth = R - np.linalg.norm(sample, axis=1)
     anchor = sample[i]
     basal_section(old, skin, anchor, ocean, sample)
-    # Use a common camera and scale. Anchor the comparison at the old maximum.
+    # View both sides of the lithospheric join at the same scale.
     radial = anchor / np.linalg.norm(anchor)
     east = np.cross([0.0, 0.0, 1.0], radial)
     east /= np.linalg.norm(east)
     north = np.cross(radial, east)
-    look = 0.48 * east - north + 0.35 * radial
-    center = anchor + north * 14
+    look = 0.9 * east - 0.35 * north + 0.30 * radial
+    center = anchor + radial * 5
     subset = np.linalg.norm(sample - anchor, axis=1) < 65
     cloud = pv.PolyData(sample)
     cloud["BeforeKm"] = old_error
@@ -1913,9 +1968,7 @@ def compare_slab_base(surface, sample, ll, near, error, skin, ocean):
     cloud.save(out / "base_residuals.vtp")
     plot = pv.Plotter(shape=(1, 2), window_size=(1700, 800), border=False)
     metrics = {}
-    for col, (name, mesh, q, closest) in enumerate(
-        [("Before", prior, old_error, old_near), ("Corrected", surface, error, near)]
-    ):
+    for col, (name, mesh, q) in enumerate([("Before", old, old_error), ("Blended", skin, error)]):
         j = q.argmax()
         metrics[name] = dict(
             samples=len(q),
@@ -1930,42 +1983,25 @@ def compare_slab_base(surface, sample, ll, near, error, skin, ocean):
         )
         plot.subplot(0, col)
         plot.set_background("#f4f7fa")
-        patch = mesh.extract_cells(
-            np.linalg.norm(mesh.points[mesh.regular_faces].mean(1) - anchor, axis=1) < 68
-        )
-        patch = patch.clip(normal=radial, origin=anchor + radial * 44)
-        plot.add_mesh(
-            patch,
-            color="#68b1c4",
-            show_edges=True,
-            edge_color="#377386",
-            opacity=0.70,
-            lighting=False,
-        )
-        plot.add_mesh(
-            pv.PolyData(sample[subset & (((sample - anchor) @ radial) < 44)]),
-            color="#354657",
-            point_size=4,
-            lighting=False,
-        )
-        plot.add_mesh(pv.Line(anchor, closest[i]), color="#b33622", line_width=9, lighting=False)
-        plot.add_mesh(pv.Sphere(radius=1.1, center=anchor), color="#ef792b", lighting=False)
-        distance = f"{q[i]*1000:.1f} m" if q[i] < 0.1 else f"{q[i]:.2f} km"
+        for label, color, edge in [
+            ("OceanicLAB", "#e7ad77", "#99582a"),
+            ("SlabLithosphereBottom", "#68b1c4", "#316679"),
+        ]:
+            faces = mesh.regular_faces[mesh[label].astype(bool)]
+            patch = faces[np.linalg.norm(mesh.points[faces].mean(1) - anchor, axis=1) < 60]
+            plot.add_mesh(
+                poly(mesh.points, patch),
+                color=color,
+                show_edges=True,
+                edge_color=edge,
+                lighting=False,
+            )
+        plot.add_text(name, position=(32, 715), font_size=23, color="#122f46")
         plot.add_text(
-            f"{name}    /    {distance}", position=(32, 715), font_size=23, color="#122f46"
+            "Eastern trench    /    119.73° E", position=(32, 672), font_size=13, color="#354657"
         )
-        plot.add_text(
-            "Distance to the original worst-fit sample",
-            position=(32, 672),
-            font_size=13,
-            color="#354657",
-        )
-        plot.add_text(
-            "Orange point    PhD sample      /      Blue    slab base",
-            position=(32, 26),
-            font_size=12,
-            color="#354657",
-        )
+        plot.add_text("Oceanic base", position=(32, 26), font_size=14, color="#99582a")
+        plot.add_text("Slab base", position=(318, 26), font_size=14, color="#006c86")
         plot.camera_position = [center + look * 1500, center, radial]
         plot.enable_parallel_projection()
         plot.camera.parallel_scale = 54
@@ -2016,15 +2052,10 @@ def compare_archive(skin, source, corners, profile_count):
         "SlabLithosphereBottom": "sum_litho_volume",
     }
     result = {}
-    co, si = np.cos(np.radians(16)), np.sin(np.radians(16))
     for label, file in files.items():
-        a = np.loadtxt(source.parent / "uw_surfaces" / (file + ".txt"), delimiter=",")
-        if file.startswith("sum_") and file.endswith("volume"):
-            a = a[profile_count:]
-        radius = R * np.linalg.norm(a, axis=1)
-        ll = np.degrees(np.arctan2(a[:, :2], a[:, 2:])) @ np.array(
-            [[co, -si], [si, co]]
-        ) + corners.mean(0)
+        skip = profile_count if file.startswith("sum_") and file.endswith("volume") else 0
+        ll, depth = archive_points(file, skip)
+        radius = R - depth
         sample = xyz(ll) * radius[:, None]
         if label == "UpperPlateBottom":
             sample, ll = sample[radius < R - 0.01], ll[radius < R - 0.01]
@@ -2034,7 +2065,7 @@ def compare_archive(skin, source, corners, profile_count):
         if label == "OceanicLAB":
             ocean = sample
         if label == "SlabLithosphereBottom":
-            compare_slab_base(surface, sample, ll, near, error, skin, ocean)
+            compare_slab_base(sample, ll, error, skin, ocean)
         result[label] = dict(
             samples=len(error),
             over_1km=int((error > 1).sum()),
