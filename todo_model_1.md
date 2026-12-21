@@ -6,7 +6,7 @@ Use the original `model_shapes_3d/model_83_120_-18_25_rot/` files as a reference
 
 ## Deep tip at 2.5 km
 
-The current run writes to `output/model_1/java_tip_2p5km/`. Use the command below to
+The current run writes to `output/model_1/east_join_2p5km/`. Use the command below to
 rebuild only the surfaces. Replace `--surfaces-only` with `--check-fills` to
 test Gmsh conformity in all six volumes before volume optimisation.
 
@@ -20,7 +20,20 @@ of 2.5 km and rounds the corners within the existing 1 km displacement budget.
 The 2.5 km spacing applies to the three deep curves. The surrounding surfaces
 and volume interiors retain variable resolution.
 
-## Deep Java termination
+## Eastern basal join
+
+At 119.73° E, 11.51° S the archived base lies at 143.55 km depth, seaward
+of the old join. Fitting the first row of slab profiles reduced the distance
+from 17.44 km to 3.7 m. Basal vertices moved up to 22.36 km during reconstruction.
+The trench, wall vertices and deep input geometry stayed fixed. All 385,703
+triangles exceed 0.2 scaled Jacobian. Volume validation remains open.
+
+Open `base_comparison.html` and `basal_section.png` to compare with
+`java_tip_2p5km/`. The archived oceanic and slab bases overlap at different
+depths. Prioritising the slab reduced its 95th percentile error within 65 km
+from 15.38 to 0.39 km. The oceanic value rose from 0.01 to 17.61 km.
+
+## Earlier deep Java termination
 
 The archived 640 km contour in `sum_slab2_dep_02.23.18_contours.in` identifies
 the deep limb. The final top samples and their paired variable-thickness base
@@ -142,7 +155,8 @@ a slab-base median error of 0.373 km, a 95th percentile of 6.69 km and a maximum
 
 ## Next experiments
 
-- [ ] Investigate the 17.44 km discrepancy near 119.73° E, 11.51° S at 144 km depth.
+- [ ] Investigate the 17.37 km discrepancy near 109.04° E, 6.15° S at 653 km depth.
+  Resolve the conflicting oceanic and slab samples near the eastern trench.
   Review the oceanic and slab base overlap along Java.
   Recheck the upper plate base and the oceanic age discontinuities before filling.
 - [ ] Rebuild the contact front around 30 convex wedges below 8.13°.

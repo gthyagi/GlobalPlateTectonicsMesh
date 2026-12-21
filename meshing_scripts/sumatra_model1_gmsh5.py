@@ -35,8 +35,8 @@ try:
 finally:
     gmsh.finalize()
 source = Path.home() / "phd_tg/phd_b2023/model_shapes_3d/model_83_120_-18_25_rot/qgis_files"
-baseline = root / "output/model_1/java_base_2p5km"
-out = root / "output/model_1/java_tip_2p5km"
+baseline = root / "output/model_1/java_tip_2p5km"
+out = root / "output/model_1/east_join_2p5km"
 tip_spacing_km = 2.5
 out.mkdir(parents=True, exist_ok=True)
 R = 6371.0
@@ -617,11 +617,24 @@ def fit_basal_join():
     w = np.exp(-(dist**2 - dist[:, :1] ** 2) / (2 * 16**2))
     w /= w.sum(1, keepdims=True)
     shift = np.einsum("ij,ijk->ik", w, (normal * reach[:, None])[idx])
+    # On the eastern trench, averaging offsets across a stepped footprint
+    # can leave the first PhD sample row outside the reconstructed slab.
+    # Measure the missing normal reach after smoothing the displacement.
+    eastern = np.clip((ll[nodes, 0] - 118), 0, 1)
+    direction = np.einsum("ij,ijk->ik", w, normal[idx])
+    direction /= np.linalg.norm(direction, axis=1)[:, None]
+    gap = np.linalg.norm(trace[idx] - trace[idx[:, :1]], axis=2)
+    envelope = np.max(reach[idx] - gap**2 / 40, axis=1)
+    missing = envelope - np.sum(shift * direction, axis=1)
+    shift += (eastern * np.maximum(missing, 0))[:, None] * direction
     taper = np.clip((90 - separation[nodes]) / 80, 0, 1)
-    taper *= np.clip(wall_dist[nodes] * km / 100, 0, 1)
+    # The eastern profile is only 64 km from the wall. Keep the wall
+    # fixed and blend over four sample intervals in this segment.
+    wall_width = 100 * (1 - eastern) + 22 * eastern
+    taper *= np.clip(wall_dist[nodes] * km / wall_width, 0, 1)
     taper[np.isin(nodes, outer)] = 0
-    # Limit this reconstruction to the Java segment with a uniform incoming LAB.
-    taper *= np.clip((ll[nodes, 0] - 102) / 1.5, 0, 1) * np.clip((110 - ll[nodes, 0]) / 1.5, 0, 1)
+    java = np.clip((ll[nodes, 0] - 102) / 1.5, 0, 1) * np.clip((110 - ll[nodes, 0]) / 1.5, 0, 1)
+    taper *= java + eastern
     keep = taper > 0
     nodes, shift, taper = nodes[keep], shift[keep], taper[keep]
     # Fit a local plane in depth to avoid bias at the edge of the cloud.
@@ -1826,7 +1839,53 @@ view_tip(skin)
 
 
 # %% Compare the same archived UW2 samples with both triangulations.
-def compare_slab_base(surface, sample, ll, near, error):
+def basal_section(old, skin, anchor, ocean, slab):
+    # Cut the labelled meshes at the original outlier. Project archive
+    # samples within one half grid interval into the same vertical plane.
+    up = anchor / np.linalg.norm(anchor)
+    east = np.cross([0, 0, 1], up)
+    east /= np.linalg.norm(east)
+    north = np.cross(up, east)
+    center = anchor + 6 * up
+    plot = pv.Plotter(shape=(1, 2), window_size=(1800, 680), border=False)
+    for col, mesh in enumerate((old, skin)):
+        plot.subplot(0, col)
+        plot.set_background("#f4f7fa")
+        plot.add_text(
+            ("Before", "Corrected")[col], position=(35, 599), font_size=22, color="#122f46"
+        )
+        for label, samples, color, caption, x in [
+            ("OceanicLAB", ocean, "#b35921", "Oceanic base", 35),
+            ("SlabLithosphereBottom", slab, "#006c86", "Slab base", 330),
+        ]:
+            section = mesh.extract_cells(mesh[label].astype(bool)).slice(normal=east, origin=anchor)
+            plot.add_mesh(section, color=color, line_width=5, lighting=False)
+            offset = samples - anchor
+            mask = (np.abs(offset @ east) < 2.8) & (np.linalg.norm(offset, axis=1) < 45)
+            dots = samples[mask] + (1 - offset[mask] @ east)[:, None] * east
+            plot.add_mesh(pv.PolyData(dots), color=color, point_size=14, lighting=False)
+            plot.add_text(caption, position=(x, 535), font_size=15, color=color)
+        plot.add_text(
+            "Dots show PhD samples    /    Lines show the mesh",
+            position=(35, 28),
+            font_size=13,
+            color="#354657",
+        )
+        plot.add_mesh(
+            pv.Line(center - 38 * north - 19 * up, center - 28 * north - 19 * up),
+            color="#354657",
+            line_width=4,
+        )
+        plot.add_text("10 km", position=(175, 109), font_size=11, color="#354657")
+        plot.camera_position = [center + 500 * east, center, up]
+        plot.enable_parallel_projection()
+        plot.camera.parallel_scale = 32
+        plot.reset_camera_clipping_range()
+    plot.screenshot(out / "basal_section.png")
+    plot.close()
+
+
+def compare_slab_base(surface, sample, ll, near, error, skin, ocean):
     previous = baseline / "06_interfaces.vtp"
     if not previous.exists():
         print("Previous 2.5 km run unavailable. See 07_archive.json for absolute residuals.")
@@ -1838,13 +1897,14 @@ def compare_slab_base(surface, sample, ll, near, error):
     i = old_error.argmax()
     depth = R - np.linalg.norm(sample, axis=1)
     anchor = sample[i]
+    basal_section(old, skin, anchor, ocean, sample)
     # Use a common camera and scale. Anchor the comparison at the old maximum.
     radial = anchor / np.linalg.norm(anchor)
     east = np.cross([0.0, 0.0, 1.0], radial)
     east /= np.linalg.norm(east)
     north = np.cross(radial, east)
-    look = 0.80 * east - 0.52 * north - 0.30 * radial
-    center = anchor + radial * 16
+    look = 0.48 * east - north + 0.35 * radial
+    center = anchor + north * 14
     subset = np.linalg.norm(sample - anchor, axis=1) < 65
     cloud = pv.PolyData(sample)
     cloud["BeforeKm"] = old_error
@@ -1890,8 +1950,9 @@ def compare_slab_base(surface, sample, ll, near, error):
         )
         plot.add_mesh(pv.Line(anchor, closest[i]), color="#b33622", line_width=9, lighting=False)
         plot.add_mesh(pv.Sphere(radius=1.1, center=anchor), color="#ef792b", lighting=False)
+        distance = f"{q[i]*1000:.1f} m" if q[i] < 0.1 else f"{q[i]:.2f} km"
         plot.add_text(
-            f"{name}    /    {q[i]:.2f} km", position=(32, 715), font_size=23, color="#122f46"
+            f"{name}    /    {distance}", position=(32, 715), font_size=23, color="#122f46"
         )
         plot.add_text(
             "Distance to the original worst-fit sample",
@@ -1907,7 +1968,7 @@ def compare_slab_base(surface, sample, ll, near, error):
         )
         plot.camera_position = [center + look * 1500, center, radial]
         plot.enable_parallel_projection()
-        plot.camera.parallel_scale = 66
+        plot.camera.parallel_scale = 54
         plot.reset_camera_clipping_range()
     plot.link_views()
     plot.screenshot(out / "base_comparison.png")
@@ -1970,8 +2031,10 @@ def compare_archive(skin, source, corners, profile_count):
         surface = poly(skin.points, skin.regular_faces[skin[label].astype(bool)])
         _, near = surface.find_closest_cell(sample, return_closest_point=True)
         error = np.linalg.norm(near - sample, axis=1)
+        if label == "OceanicLAB":
+            ocean = sample
         if label == "SlabLithosphereBottom":
-            compare_slab_base(surface, sample, ll, near, error)
+            compare_slab_base(surface, sample, ll, near, error, skin, ocean)
         result[label] = dict(
             samples=len(error),
             over_1km=int((error > 1).sum()),
