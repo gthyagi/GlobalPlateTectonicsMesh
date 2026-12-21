@@ -84,16 +84,16 @@ def refine(face, tip, rate, growth):
 
 
 # %% Gmsh skips Netgen for embedded entities. Use the native tetrahedral optimiser.
-def generate(path):
+def generate(path, *, geometry=build_surface, rate=0.18, growth=0.2, threshold=0.6):
     try:
         shell.start_shell()
         shell.close_shell()
-        face, tip = build_surface()
-        refine(face, tip, rate=0.18, growth=0.2)
+        face, tip = geometry()
+        refine(face, tip, rate=rate, growth=growth)
         shell.generate(1)
         x, c, _ = shell.arrays()
         before = planar.measure(pv.UnstructuredGrid({10: c}, x))
-        gmsh.option.setNumber("Mesh.OptimizeThreshold", 0.6)
+        gmsh.option.setNumber("Mesh.OptimizeThreshold", threshold)
         mesh.optimize("")
         x, c, f = shell.arrays()
         after = planar.measure(pv.UnstructuredGrid({10: c}, x))
@@ -107,6 +107,9 @@ def generate(path):
         gmsh.write(str(path))
         return dict(
             gmsh=gmsh.__version__,
+            radial_grading=rate,
+            local_grading=growth,
+            optimize_threshold=threshold,
             generated=before,
             optimized=after,
             patch_faces=len(mesh.getElementsByType(2, face)[0]),
@@ -143,7 +146,11 @@ def check_curve(sheet, report):
 
 
 # %% Read the labelled tip edges from PETSc and match them to the open rim.
-def free_tip(dm, sheet, nodes, report):
+def straight_tip(y):
+    return axis + radius * radial(end) + y[:, None] * north
+
+
+def free_tip(dm, sheet, nodes, report, tip_curve=straight_tip):
     tag = dm.getStratumIS("SlabTip", 8)
     ids = tag.getIndices().copy()
     lo, hi = dm.getDepthStratum(1)
@@ -168,9 +175,11 @@ def free_tip(dm, sheet, nodes, report):
     chain = np.column_stack((ordered[:-1], ordered[1:]))
     assert {tuple(e) for e in np.sort(chain, axis=1)} == {tuple(e) for e in np.sort(pairs, axis=1)}
     points = xyz[ordered]
-    delta = R * points - (axis + radius * radial(end))
-    assert np.linalg.norm(delta - (delta @ north)[:, None] * north, axis=1).max() < 1.0e-6
-    np.testing.assert_allclose(delta[[0, -1]] @ north, [-120, 120], atol=1e-6)
+    y = R * points @ north
+    np.testing.assert_allclose(y[[0, -1]], [-120, 120], rtol=0, atol=1.0e-6)
+    tip_error = np.linalg.norm(R * points - tip_curve(y), axis=1).max()
+    assert tip_error < 1.0e-6
+    report["tip_vertex_error_km"] = float(tip_error)
     lengths = np.linalg.norm(np.diff(points, axis=0), axis=1) * R
     assert lengths.max() <= 2.5
     report["labels"]["SlabTip"] = len(edges)
@@ -179,24 +188,27 @@ def free_tip(dm, sheet, nodes, report):
 
 
 # %% Only publish meshes that also pass after UW3 import.
-def run():
-    output.mkdir(exist_ok=True, parents=True)
+def run(*, folder=output, shape_check=check_curve, tip_curve=straight_tip, **settings):
+    folder.mkdir(exist_ok=True, parents=True)
     with TemporaryDirectory() as tmp:
         path = Path(tmp) / "mesh.msh"
-        report = generate(path)
+        report = generate(path, **settings)
         model, grid, sheet, nodes = planar.read_interface(path, report)
         assert grid.n_cells == report["optimized"]["count"]
         np.testing.assert_allclose(
             report["volume"]["minimum"], report["optimized"]["minimum"], atol=1e-10
         )
-        sheet = check_curve(sheet, report)
-        tip = free_tip(model.dm, sheet, nodes, report)
-        grid.save(output / "volume.vtu")
-        sheet.save(output / "interface.vtp")
-        tip.save(output / "tip.vtp")
+        sheet = shape_check(sheet, report)
+        tip = free_tip(model.dm, sheet, nodes, report, tip_curve)
+        depth = R * (1 - np.linalg.norm(tip.points, axis=1))
+        tip.point_data["DepthKm"] = depth
+        report["tip_depth_range_km"] = [float(depth.min()), float(depth.max())]
+        grid.save(folder / "volume.vtu")
+        sheet.save(folder / "interface.vtp")
+        tip.save(folder / "tip.vtp")
         for file in (path, path.with_suffix(".log")):
-            copyfile(file, output / file.name)
-        (output / "quality.json").write_text(json.dumps(report, indent=2) + "\n")
+            copyfile(file, folder / file.name)
+        (folder / "quality.json").write_text(json.dumps(report, indent=2) + "\n")
         print(report)
     return grid, sheet, tip
 
