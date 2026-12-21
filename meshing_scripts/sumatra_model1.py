@@ -1603,15 +1603,61 @@ for name, layer in zip(("Top", "Moho", "LAB"), (pids, moho, lab)):
         ],
     )
 
-region = np.repeat(np.arange(1, 7, dtype=np.int32), list(map(len, parts)))
+# %% Repair the LAB ridge and low-quality cells, preserving every sampled vertex.
+# Keep named curves and exterior triangles intact. Subdivide internal labels
+# together so the two sides of every geological contact still coincide.
+before_xyz, before_cells = X, cells
+before_region = np.repeat(np.arange(1, 7, dtype=np.int32), list(map(len, parts)))
+before_lab = lab[plate_tri]
+lab_join = lab[seam]
+bends = join_angles(before_xyz, before_lab, lab_join)
+ridges = lab_join[bends > 90]
+before_quality = scores(cells)
+locked = np.zeros(len(X), bool)
+locked[skin] = True
+for edges in curves.values():
+    locked[edges] = True
+X, cells, region, refined = uw.meshing.repair_geological_mesh(
+    before_xyz,
+    before_cells,
+    before_region,
+    {**horizon, **pairs},
+    fixed=locked,
+    max_shift=1.2,
+    threshold=0.01,
+    creases=ridges,
+    horizon=before_lab,
+)
+np.testing.assert_array_equal(X[: len(before_xyz)], before_xyz)
+parts = [cells[region == code] for code in range(1, 7)]
+pairs = {key: refined[key] for key in pairs}
+horizon = {name: refined[name] for name in horizon}
+after_lab = np.vstack([horizon["OceanicLithosphereBottom"], horizon["SlabLithosphereBottom"]])
+after_bends = join_angles(X, after_lab, lab_join)
+print("Trench angles above 90 degrees", len(ridges), "remaining", (after_bends > 90).sum())
+print("Peak bend before and after (degrees)", bends.max(), after_bends.max())
+assert after_bends.max() < 90
+validate_faces(cells, len(X), len(skin))
+for key in ("SlabCrustTop", "UpperPlateBottom"):
+    assert np.isin(keys(pairs[2, 4]), keys(horizon[key])).all()
+print("Original vertices retained", len(before_xyz), "inserted", len(X) - len(before_xyz))
+print("Poor cells before repair", (before_quality < 0.01).sum())
+
+# %% Write the repaired mesh and save the original problem cells for comparison.
 volume = pv.UnstructuredGrid({pv.CellType.TETRA: cells}, X)
 quality = volume.cell_quality("scaled_jacobian")["scaled_jacobian"]
 print("Final", len(cells), quality.min(), (quality < 0.01).sum())
-assert quality.min() > 0
+assert quality.min() >= 0.01
 volume.cell_data["Material"] = region
 volume.cell_data["scaled_jacobian"] = quality
 volume.save(output / "conforming.vtu")
-volume.extract_cells(quality < 0.01).save(output / "low_quality.vtu")
+before_bad = before_quality < 0.01
+poor = pv.UnstructuredGrid(
+    {pv.CellType.TETRA: before_cells[before_bad]}, before_xyz
+).remove_unused_points()
+poor.cell_data["Material"] = before_region[before_bad]
+poor.cell_data["scaled_jacobian"] = before_quality[before_bad]
+poor.save(output / "before_repair.vtu")
 # %% DMPlex uses the opposite tetrahedron orientation and Earth radii.
 dm = PETSc.DMPlex().createFromCellList(
     3,
@@ -1800,6 +1846,8 @@ for layer, color, name in zip(
         line_width=6,
         label="Before" if name == "Top" else None,
     )
+    if name == "LAB":
+        triangles = after_lab
     plot.add_mesh(section_line(X, triangles), color=color, line_width=3, label=name)
 plot.add_mesh(section_line(X, pairs[2, 4]), color="#cb4322", line_width=5, label="Megathrust")
 plot.add_text("Sumatra   /   Reconstructed horizons", font_size=16, color="#253b51")
@@ -1883,17 +1931,17 @@ show(plot, "thickness_blend", direction=(0, -1, 0), scale=42)
 
 
 # %% Compare the same trench edges through each stage of reconstruction.
-stages = [(fixed_lab, "Fixed 18 km"), (fitted_lab, "Adaptive"), (X[lab], "Final mesh")]
+stages = [(fixed_lab, "Fixed 18 km"), (fitted_lab, "Adaptive"), (X, "Repaired mesh")]
 plot = pv.Plotter(shape=(1, 3), window_size=(1800, 730))
 for col, (x, title) in enumerate(stages):
     plot.subplot(0, col)
     plot.set_background("#f6f8fa")
-    edges = seam
-    angle = join_angles(x, plate_tri, edges)
+    edges, faces = (lab_join, after_lab) if col == 2 else (seam, plate_tri)
+    angle = join_angles(x, faces, edges)
     path = pv.PolyData(x, lines=np.column_stack((np.full(len(edges), 2), edges))).clean()
     path.cell_data["Bend (degrees)"] = angle
     plot.add_mesh(
-        pv.PolyData.from_regular_faces(x, plate_tri).clean(), color="#dfe6e9", lighting=False
+        pv.PolyData.from_regular_faces(x, faces).clean(), color="#dfe6e9", lighting=False
     )
     plot.add_mesh(
         path.tube(radius=32),
@@ -1902,15 +1950,23 @@ for col, (x, title) in enumerate(stages):
         clim=(0, 30),
         lighting=False,
         show_scalar_bar=col == 1,
-        scalar_bar_args=dict(title="Bend (degrees, capped at 30)", color="#253b51", fmt="%.0f", position_y=0.02),
+        scalar_bar_args=dict(
+            title="Bend (degrees, capped at 30)", color="#253b51", fmt="%.0f", position_y=0.02
+        ),
     )
     # Flag the sharpest fold beyond a right angle in each view.
     if np.any(angle > 90):
         peak = x[edges[angle.argmax()]].mean(axis=0)
         plot.add_point_labels(
-            [peak], [f"Peak {angle.max():.1f}°"], point_color="#9b2048", point_size=12,
-            text_color="#7d1839", shape_color="#fff5f5", shape_opacity=0.92,
-            font_size=18, always_visible=True,
+            [peak],
+            [f"Peak {angle.max():.1f}°"],
+            point_color="#9b2048",
+            point_size=12,
+            text_color="#7d1839",
+            shape_color="#fff5f5",
+            shape_opacity=0.92,
+            font_size=18,
+            always_visible=True,
         )
     plot.add_text(f"{title}    /    Median {np.median(angle):.1f}°", font_size=13, color="#253b51")
     plot.view_vector(radial, viewup=(0, 0, 1))
@@ -1919,3 +1975,69 @@ for col, (x, title) in enumerate(stages):
     plot.camera.zoom(1.23)
 plot.link_views()
 show(plot, "trench_bends", legend=False)
+
+
+# %% Cut perpendicular to the original ridge at its midpoint, at true scale.
+ridge = lab_join[bends.argmax()]
+origin = before_xyz[ridge].mean(0)
+normal = X[ridge[1]] - X[ridge[0]]
+normal /= np.linalg.norm(normal)
+across = np.cross(normal, origin)
+across /= np.linalg.norm(across)
+vertical = np.cross(across, normal)
+plot = pv.Plotter(window_size=(1200, 820))
+for shift, faces, color, title in [
+    (0.0, before_lab, "#d55a39", f"Before   {bends.max():.1f}°"),
+    (-0.02, after_lab, "#006e80", f"After   {after_bends[bends.argmax()]:.1f}°"),
+]:
+    local = faces[np.isin(faces, ridge).any(axis=1)]
+    trace = pv.PolyData.from_regular_faces(X, local).clean().slice(normal=normal, origin=origin)
+    offset = trace.points - origin
+    trace.points = np.column_stack(
+        (offset @ across, np.full(len(offset), shift), offset @ vertical)
+    )
+    close = trace.clip_box(bounds=(-1.5, 1.5, -1, 1, -2.1, 0.1), invert=False)
+    plot.add_mesh(close, color=color, line_width=6, label=title, lighting=False)
+for z in (0.0, -0.5, -1.0, -1.5, -2.0):
+    plot.add_point_labels(
+        [[-1.55, 0.0, z]],
+        [f"{abs(z):g} km"],
+        shape=None,
+        show_points=False,
+        always_visible=True,
+        text_color="#253b51",
+        font_size=17,
+    )
+    plot.add_mesh(pv.Line((-1.3, 0.1, z), (1.3, 0.1, z)), color="#cad3dd", line_width=1)
+plot.add_text("Northern LAB   /   Depth below the ridge", font_size=16, color="#253b51")
+show(plot, "northern_fold", direction=(0, -1, 0), scale=1.65)
+
+
+# %% Compare all original low-quality cells with the refined mesh in their neighbourhoods.
+plot = pv.Plotter(shape=(1, 2), window_size=(1500, 880))
+for col, (points, elements, scores_here, title) in enumerate(
+    [(before_xyz, before_cells, before_quality, "Before"), (X, cells, quality, "After")]
+):
+    plot.subplot(0, col)
+    plot.set_background("#f6f8fa")
+    bed = before_lab if col == 0 else after_lab
+    plot.add_mesh(
+        pv.PolyData.from_regular_faces(points, bed).clean(),
+        color="#96b3c3",
+        opacity=0.32,
+        lighting=False,
+    )
+    plot.add_mesh(line, color="#264257", line_width=3)
+    local = np.isin(elements, before_cells[before_bad]).any(axis=1)
+    patch = pv.UnstructuredGrid({pv.CellType.TETRA: elements[local]}, points).remove_unused_points()
+    plot.add_mesh(patch.extract_surface(algorithm="dataset_surface"), color="#b8c9d5", opacity=0.45)
+    poor_ids = scores_here < 0.01
+    if poor_ids.any():
+        centres = points[elements[poor_ids]].mean(axis=1)
+        plot.add_points(centres, color="#b81735", point_size=12, render_points_as_spheres=True)
+    plot.add_text(f"{title}   /   {poor_ids.sum()} below 0.01", font_size=15, color="#253b51")
+    plot.view_vector(radial, viewup=(0, 0, 1))
+    plot.enable_parallel_projection()
+    plot.reset_camera()
+plot.link_views()
+show(plot, "quality_repair", legend=False)
