@@ -89,6 +89,20 @@ def checkpoint(grid, path, faces, labels, curves):
         boundaries=Enum("boundaries", codes),
         coordinate_system_type=uw.coordinates.CoordinateSystemType.SPHERICAL,
     )
+    # A rejected candidate may be checked in memory without writing a checkpoint.
+    if path is None:
+        sizes = {}
+        for name, count in objects.items():
+            sizes[name] = model.dm.getStratumSize(name, 1)
+            assert sizes[name] == count and count > 0
+        for name, code in codes.items():
+            ids = model.dm.getStratumIS(name, code).getIndices().copy()
+            lo, hi = model.dm.getDepthStratum(2)
+            sizes[name] = int(np.count_nonzero((ids >= lo) & (ids < hi)))
+            assert sizes[name] == labels[name].sum() > 0
+        for code, name in enumerate(materials, 1):
+            assert model.dm.getStratumSize("Material", code) == sizes[name]
+        return sizes
     model.write(str(path), petsc_format=True)
     with h5py.File(path) as h:
         for name, count in objects.items():

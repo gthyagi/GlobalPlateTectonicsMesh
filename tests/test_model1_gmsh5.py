@@ -1,0 +1,79 @@
+"""Integration checks for the full, local Model 1 run, including rejected candidates."""
+
+import json
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+OUT = Path(__file__).resolve().parents[1] / "output/model_1/from_source"
+
+
+def read(stage):
+    if not (OUT / "07_joint.json").exists():
+        pytest.skip("Run sumatra_model1_gmsh5.py with the archived Model 1 inputs first")
+    return json.loads((OUT / (stage + ".json")).read_text())
+
+
+def test_shells_and_displacement():
+    assert read("01_domain")["reference"]["minimum"] > 0.2
+    surface = read("06_surfaces")
+    assert len(surface["shells"]) == 6
+    assert all(s["open"] == s["nonmanifold"] == 0 for s in surface["shells"].values())
+    joint = read("07_joint")
+    assert joint["intersections"] == 0
+    assert len(joint["horizons_km"]) == 6
+    assert max(joint["horizons_km"].values()) <= 1
+    assert max(joint["patches_km"].values(), default=0) <= 1
+    assert joint["maximum_km"] <= 1
+    assert joint["surface"]["minimum"] > 0.2
+    counts = [step["failed"] for step in joint["history"]]
+    assert counts == sorted(counts, reverse=True)
+
+
+def test_label_counts_and_shared_geometry():
+    labels = read("09_labels")
+    pv = pytest.importorskip("pyvista")
+    skin = pv.read(OUT / "07_interfaces.vtp")
+    with np.load(OUT / "06_curves.npz") as curves:
+        for name in curves.files:
+            assert labels[name] == len(curves[name]) > 0
+    for name in skin.cell_data.keys():
+        if name != "scaled_jacobian":
+            assert labels[name] == int(skin[name].sum()) > 0
+    original = pv.read(OUT / "06_interfaces.vtp")
+    np.testing.assert_array_equal(original.faces, skin.faces)
+    for name in ("Lower", "Upper", "East", "West", "North", "South"):
+        ids = np.unique(skin.regular_faces[skin[name].astype(bool)])
+        np.testing.assert_array_equal(original.points[ids], skin.points[ids])
+    assert np.min(skin.cell_quality("scaled_jacobian")["scaled_jacobian"]) > 0.2
+
+
+def test_volume_report_and_rejection():
+    result = read("08_volume")
+    volume = result["volume"]
+    assert volume["minimum"] > 0
+    assert volume["failed"] == read("07_joint")["history"][-1]["failed"]
+    for key in ("count", "failed"):
+        assert volume[key] == sum(v[key] for v in result["materials"].values())
+    if volume["failed"]:
+        bad = np.loadtxt(OUT / "08_failures.csv", delimiter=",", skiprows=1, ndmin=2)
+        assert len(bad) == volume["failed"]
+        assert np.all((bad[:, 2] > 0) & (bad[:, 2] <= 0.2))
+        assert result["accepted"] is False
+        assert not (OUT / "model1.h5").exists()
+        assert not (OUT / "model1.vtu").exists()
+
+
+def test_independent_archive_and_acceptance():
+    archive = read("07_archive")
+    assert len(archive) == 6
+    for row in archive.values():
+        assert 0 <= row["median_km"] <= row["p95_km"] <= row["maximum_km"]
+        assert (row["maximum_km"] > 1) == (row["over_1km"] > 0)
+    decision = read("10_acceptance")
+    assert decision["archive_max_km"] == max(row["maximum_km"] for row in archive.values())
+    assert decision["labels"] == len(read("09_labels"))
+    assert decision["failed_volume"] == read("08_volume")["volume"]["failed"]
+    if decision["archive_max_km"] > 1 or decision["failed_volume"]:
+        assert not decision["accepted"]

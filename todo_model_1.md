@@ -4,22 +4,80 @@ Reconstruct the regional spherical model from Chapter 3 of the PhD thesis
 and [Capitanio et al. (2025), Fig. 1c](https://doi.org/10.1038/s41467-025-65824-7).
 Use the original `model_shapes_3d/model_83_120_-18_25_rot/` files as a reference.
 
-## Reconstruct the geometry
+## Implemented workflow
 
-- [ ] Create `meshing_scripts/sumatra_model1.py` with notebook-style cells and interactive PyVista views at each stage.
-- [ ] Verify the saved domain coordinates against Model 1. The boundary notebook currently uses Model 2 dimensions.
-- [ ] Build a 37° × 43° spherical domain, rotated 16° clockwise and extending to 1,000 km depth.
-- [ ] Trace the Sunda trench and the boundaries of the incoming and overriding plates. Clip both plates to the regional domain.
-- [ ] Construct the oceanic lithosphere from seafloor age and delineate its upper crustal layer (up to 30 km).
-- [ ] Use Slab2 depth and thickness to construct the slab surfaces. Join the slab and its crust continuously to the incoming plate.
-- [ ] Construct the 90 km thick upper plate and identify its shared contact with the slab as the megathrust.
+Run the notebook-style `meshing_scripts/sumatra_model1_gmsh5.py` from the repository root.
+The local command uses the UW3 feature branch, serial Pixi `amr-dev`, the PETSc MMG executables
+and Gmsh 5.0.0 with MSH 4.1. The SDK, launcher and PhD archive are local dependencies.
 
-## Mesh and validate
+```sh
+PYVISTA_OFF_SCREEN=true ./output/gmsh5/uw3-gmsh5 -u meshing_scripts/sumatra_model1_gmsh5.py
+```
 
-- [ ] Test whether UW3 can embed the connected surfaces in a single conforming mesh with local refinement near interfaces.
-- [ ] Label the plate and slab layers, upper plate, megathrust and mantle regions above and below 660 km.
-- [ ] Compare the reconstructed surfaces and cross-sections with the original `qgis_files/` boundaries and `uw_surfaces/` point sets.
-- [ ] Check for gaps, overlaps, disconnected regions, missing labels and poor-quality tetrahedra.
+1. Build a four-corner UW3 regional spherical reference mesh from the archived rotated perimeter.
+   Check both radii and the side walls. UW3 quality repair lifts the minimum from 0.17539 to 0.20247.
+2. Extract the common trench from the two PhD plate polygons. Gmsh Frontal-Delaunay gives
+   a higher median triangle score than Delaunay at the same minimum. Share all 1,359 trench edges.
+3. Reconstruct the oceanic Moho and lithosphere base from age and the continental mask.
+   Pair 79,606 slab profiles before clipping. Continue them into the incoming plate
+   and form the upper plate base and megathrust. Record thickness blending separately.
+4. Store each interface once. Join five near-coincident pairs at the contact front
+   and check edge incidence in all six material shells.
+5. Compare edge lengths with layer thickness. Test MMGS with required rims.
+   Independent patch remeshing left poor triangles, so refine the shared triangles together.
+6. Swap diagonals within a patch, split incident faces together and fit vertices within
+   the displacement limit. Check curve edges, shell closure and triangle intersections.
+7. Generate the six fills with Gmsh from identical shared triangles. This rebuilds
+   the interior of the regional domain. The stage 1 tetrahedra serve as a reference.
+   Check face incidence and opposite winding, including across materials.
+8. Compare Netgen and MMG3D on selected regions. MMG3D raised the slab crust failure
+   count from 643 to 2,698. Retain the better fill, run UW3 smoothing and reconnection,
+   then optimise adjacent material stars together. Keep the exterior and curves fixed.
+9. Check PyVista scores against UW3. Compare both directions on reconstructed horizons
+   and independently measure distances from archived UW2 samples to the final surfaces.
+   Plot cross-sections and locate narrow material wedges using their actual tetrahedral fans.
+10. Build the UW3 mesh in memory and verify 36 labels. Require finite scaled Jacobians
+    strictly above 0.2 and enforce the 1 km limit. As a conservative additional check,
+    withhold export if an archived sample lies more than 1 km from its horizon.
+
+## Current result
+
+**Rejected for mechanical modelling.** The script stops at the quality check.
+All 348,188 triangles pass with a minimum of 0.200078. Of 2,299,789 tetrahedra,
+3,737 fail, down from 5,121 after Netgen and 4,381 after fixed-interface repair.
+The minimum is 0.001051. Two cells are below 0.01.
+
+| Region | Tetrahedra at or below 0.2 |
+|---|---:|
+| Oceanic crust | 0 |
+| Oceanic mantle | 9 |
+| Slab crust | 507 |
+| Slab mantle | 1,540 |
+| Overriding plate | 38 |
+| Mantle | 1,643 |
+
+The largest local vertex adjustment is 0.9999 km. The independent PhD comparison shows
+a slab-base median error of 0.373 km, a 95th percentile of 6.69 km and a maximum of
+62.68 km near 121.41° E, 7.84° S. The reconstruction itself needs correction.
+
+## Next experiments
+
+- [ ] Reconstruct the slab rim and base from their own archived contours. Compare
+  paired and independently clipped extents, offsets near side walls and the deep tip.
+  Recheck the upper plate base and the oceanic age discontinuities before filling.
+- [ ] Rebuild the contact front around 30 convex wedges below 8.13°.
+  For a tetrahedron at an edge with angle θ, the scaled Jacobian cannot exceed
+  √2 sin θ. Splitting the same narrow angle cannot meet the target.
+- [ ] Regenerate affected regions and repeat the full quality, displacement and label checks.
+  Verify an HDF5 round trip before using the mesh for mechanics.
+
+Reports, PNGs, interactive HTML and reusable per-material caches are under
+`output/model_1/from_source/`. Inspect `07_archive.json`, `08_wedges.csv`,
+`08_failures.csv`, `08_sections.html`, `09_labels.json` and `10_acceptance.json`.
+Run the local checks with the same launcher and
+`-m pytest -q tests/test_model1_adaptive.py tests/test_model1_gmsh5.py`.
+
+- [ ] Check the mantle regions above and below 660 km. The current mesh uses one mantle label.
 
 ## After geometry validation
 
