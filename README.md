@@ -29,6 +29,10 @@ Its physical width can stay fixed as the mesh resolution changes.
 
 ## Datasets and current scope
 
+The meshing datasets are in `PlateTectonicsTools`, alongside this repository.
+The local link `data/PlateTectonicsTools` points to that collection. See the
+[data guide](data/README.md) for file locations and setup.
+
 **Sumatra is the first boundary test.** We use the USGS Slab2 Sumatra depth
 grid to embed the subduction interface as a surface or a ribbon. The tests
 verify geometry and mesh quality. The full plate volumes, rheology and plate
@@ -36,5 +40,4 @@ motion remain future work.
 
 For the plate model, we will compare PB2002 plate polygons and boundary lines
 with regional trench data. We still need to select constraints for crustal
-and lithospheric thickness. See the [data guide](data/README.md) for available
-datasets and local setup.
+and lithospheric thickness.
