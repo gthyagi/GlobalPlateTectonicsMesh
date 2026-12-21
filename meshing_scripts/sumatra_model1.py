@@ -3,7 +3,7 @@
 #
 # Run the cells in order with the UW3 amr-dev kernel, on one process.
 # The incoming plate and slab share nodes across their crust and mantle layers.
-# These are geometry for later embedding in the regional tetrahedral mesh.
+# The final cells rebuild the interior as six conforming tetrahedral regions.
 
 # %%
 from pathlib import Path
@@ -905,3 +905,728 @@ def plate_section(latitude, name):
 
 plate_section(-2, "Sumatra")
 plate_section(-11, "Java")
+
+
+# %% [markdown]
+# ## Conforming regional mesh
+#
+# Keep the original upper and lower triangles. Rebuild the interior and
+# walls together so the plate interfaces share vertices with the mantle.
+# The UW3 utilities below are internal to the fault-surfaces branch.
+
+# %%
+from enum import Enum
+from itertools import permutations, combinations
+import vtk
+from petsc4py import PETSc
+from scipy.optimize import milp, Bounds, LinearConstraint
+from scipy.sparse import coo_matrix
+from underworld3.utilities import place_surface as ps
+from underworld3.utilities.tetrahedral_quality import _metrics
+from underworld3.utilities.tetrahedral_smoothing import _loss
+
+
+def uv(x):
+    a, b, c = x.T
+    ll = np.degrees(np.column_stack([np.arctan2(b, a), np.arctan2(c, np.hypot(a, b))]))
+    return (ll - sw) @ np.linalg.inv(np.array([se - sw, nw - sw]))
+
+
+def walls(x):
+    a, b = uv(x).T
+    return np.column_stack([b, 1 - a, 1 - b, a])
+
+
+def signed(x, t):
+    a, b, c = (x[t[:, 1:]] - x[t[:, :1]]).transpose(1, 0, 2)
+    return np.sum(a * np.cross(b, c), axis=1)
+
+
+# Recover the upper-plate top and base by matching the saved surface directions
+st = surface.regular_faces
+up = st[surface["Plate"] == 2]
+
+n = len(plate.points) // 3
+plate_tri = plate.cells_dict[pv.CellType.WEDGE][: plate.n_cells // 2, 3:]
+u = np.unique(up)
+up_xy = surface.points[u]
+d, idx = cKDTree(up_xy).query(cap.points * (R / np.linalg.norm(cap.points, axis=1))[:, None])
+assert d.max() < 1e-6
+depth = np.zeros(len(surface.points))
+np.maximum.at(depth, u[idx], R - np.linalg.norm(cap.points, axis=1))
+depth[depth < 1e-6] = 0
+d, ix = cKDTree(surface.points).query(
+    plate.points[:n] * (R / np.linalg.norm(plate.points[:n], axis=1))[:, None]
+)
+assert d.max() < 1e-6
+slab = plate_tri[plate["Subducted"][: len(plate_tri)] == 1]
+slab_faces = ix[slab]
+
+
+def outward(f):
+    a, b, c = surface.points[f].transpose(1, 0, 2)
+    return np.where((np.sum(a * np.cross(b - a, c - a), axis=1) > 0)[:, None], f, f[:, ::-1])
+
+
+up = outward(up)
+slab_faces = outward(slab_faces)
+print("topology", len(plate_tri), len(slab), len(up), len(ix), len(np.unique(ix)))
+# %% Merge touching horizons so zero-thickness layers collapse to shared faces.
+top = np.arange(len(depth))
+bot = top.copy()
+bot[depth > 0] = len(top) + np.arange((depth > 0).sum())
+X = np.vstack((surface.points, surface.points[depth > 0] * (1 - depth[depth > 0, None] / R)))
+pad = R - np.linalg.norm(plate.points[:n], axis=1) - depth[ix]
+print("min gap", pad.min(), "thin count", ((pad > 1e-6) & (pad < 1)).sum())
+assert pad.min() > -1.0e-6
+pids = bot[ix].copy()
+gap = pad > 1.0e-6
+pids[gap] = len(X) + np.arange(gap.sum())
+X = np.vstack([X, plate.points[:n][gap]])
+slab_top = np.full(len(depth), -1)
+slab_top[ix] = pids
+
+
+# %% Subdivide the tapered upper plate and mantle wedge in radial steps.
+def tet_quality(x, t):
+    return _metrics(x[t])[1] * np.sign(signed(x, t))
+
+
+def divide(lo, hi, faces):
+    wedges = np.column_stack((lo[faces], hi[faces]))
+    ranks = np.argsort(np.argsort(faces, axis=1), axis=1)
+    pieces = []
+    for perm in permutations(range(3)):
+        pattern = ps._prism_tets(range(6), [*perm, 3, 4, 5])
+        w = wedges[(ranks == perm).all(1)]
+        pieces.append(w[:, pattern].reshape(-1, 4))
+    t = np.vstack(pieces)
+    return t[(np.diff(np.sort(t, axis=1), axis=1) > 0).all(1)]
+
+
+def rim(f):
+    e, c = np.unique(
+        np.sort(f[:, [[0, 1], [1, 2], [2, 0]]].reshape(-1, 2)), axis=0, return_counts=True
+    )
+    return e[c == 1]
+
+
+# per-column interpolation with collapsed pockets
+def stack(lo, hi, faces, max_spacing):
+    global X
+    v = np.unique(faces)
+    steps = np.zeros(len(lo), int)
+    steps[v] = np.ceil(np.linalg.norm(X[hi[v]] - X[lo[v]], axis=1) / max_spacing)
+    prev = lo
+    cells = []
+    for step in range(1, steps.max() + 1):
+        nxt = hi.copy()
+        active = np.flatnonzero(steps > step)
+        if len(active):
+            nxt[active] = len(X) + np.arange(len(active))
+            X = np.vstack(
+                [X, X[lo[active]] + (step / steps[active, None]) * (X[hi[active]] - X[lo[active]])]
+            )
+        cells.append(divide(prev, nxt, faces[(steps[faces] >= step).any(1)]))
+        prev = nxt
+    return np.vstack(cells)
+
+
+# %% Pick one consistent prism diagonal per edge. Evaluate the six UW3
+# templates only near low quality cells and flip compatible pairs jointly.
+perms = np.array(list(permutations(range(3))))
+patterns = np.array([ps._prism_tets(range(6), [*r, 3, 4, 5]) for r in perms])
+bits = np.array([[r[j] < r[i] for i, j in [(0, 1), (1, 2), (2, 0)]] for r in perms])
+lookup = np.full(8, -1)
+lookup[bits @ [1, 2, 4]] = np.arange(6)
+
+
+def split_layer(lo, hi, faces):
+    w = np.column_stack((lo[faces], hi[faces]))
+    sides = faces[:, [[0, 1], [1, 2], [2, 0]]]
+    edge, inv = np.unique(np.sort(sides.reshape(-1, 2)), axis=0, return_inverse=True)
+    inv = inv.reshape(-1, 3)
+    rev = sides[:, :, 0] > sides[:, :, 1]
+    key = rev @ [1, 2, 4]
+    quality = np.full((len(faces), 8), -1.0)
+    for k, p in zip(bits @ [1, 2, 4], patterns):
+        t = w[:, p].reshape(-1, 4)
+        quality[:, k] = tet_quality(X, t).reshape(-1, 3).min(1)
+    row = np.arange(len(faces))
+    # For each edge compare both adjacent worst scores before and after flipping.
+    order = np.argsort(inv.ravel())
+    ids, begin, count = np.unique(inv.ravel()[order], return_index=True, return_counts=True)
+    pair = np.stack((order[begin], order[begin + count - 1]), axis=1)
+    fi, bit = pair // 3, 1 << (pair % 3)
+    for it in range(18):
+        old = quality[fi, key[fi]]
+        new = quality[fi, key[fi] ^ bit]
+        benefit = new.min(1) - old.min(1)
+        better = np.flatnonzero((benefit > 1e-12) & (old.min(1) < 0.03))
+        if not len(better):
+            break
+        used = np.zeros(len(faces), bool)
+        for j in better[np.argsort(-benefit[better])]:
+            if not used[fi[j]].any():
+                key[fi[j]] ^= bit[j]
+                used[fi[j]] = True
+    # Resolve blocked flips on small patches. Forbid invalid states and
+    # minimise the number of sub-threshold wedges with compatible diagonals.
+    for threshold in [0.01, 1.0e-6]:
+        bad = quality[row, key] < threshold
+        if not bad.any():
+            continue
+
+        for radius in (1, 2, 4):
+            active = bad.copy()
+            for _ in range(radius):
+                active[fi[active[fi].any(1)].ravel()] = True
+            f, k = np.where((quality > 0) & active[:, None])
+            mid = active[fi].all(1)
+            interior = np.where(mid)[0]
+
+            outside = np.zeros(len(edge), bool)
+            outside[inv[~active]] = True
+            valid = ~(((key[f, None] ^ k[:, None]) & [1, 2, 4]).astype(bool) & outside[inv[f]]).any(
+                1
+            )
+            f, k = f[valid], k[valid]
+            var = np.arange(len(f))
+            # signed direction on each internal edge must cancel
+            rows = np.r_[f, len(faces) + inv[f].ravel()]
+            cols = np.r_[var, np.repeat(var, 3)]
+            sign = 2 * (((k[:, None] & [1, 2, 4]) != 0)).astype(float) - 1
+            A = coo_matrix(
+                (np.r_[np.ones(len(var)), sign.ravel()], (rows, cols)),
+                shape=(len(faces) + len(edge), len(var)),
+            ).tocsr()
+            use = np.r_[np.flatnonzero(active), len(faces) + interior[count[interior] == 2]]
+            b = (use < len(faces)).astype(float)
+            score = quality[f, k]
+            cost = (score < 0.01).astype(float) + 1e-4 / score + 0.001 * (k != key[f])
+            res = milp(
+                cost,
+                integrality=1,
+                bounds=Bounds(0, 1),
+                constraints=LinearConstraint(A[use], b, b),
+                options={"time_limit": 12.0},
+            )
+            if res.x is not None:
+                chosen = res.x > 0.5
+                key[f[chosen]] = k[chosen]
+                break
+    q = quality[row, key]
+    assert q.min() > 0
+    t = w[row[:, None, None], patterns[lookup[key]]]
+    return t.reshape(-1, 4)
+
+
+def solid_layers():
+    global X
+    prev = pids
+    blocks = []
+    for layer, steps in enumerate([2, 4]):
+        for i in range(1, steps + 1):
+            nxt = len(X) + np.arange(n)
+            X = np.vstack(
+                (
+                    X,
+                    plate.points[n * layer : n * (layer + 1)] * (1 - i / steps)
+                    + plate.points[n * (layer + 1) : n * (layer + 2)] * (i / steps),
+                )
+            )
+            blocks.append(split_layer(nxt, prev, plate_tri))
+            prev = nxt
+    return np.vstack(blocks)
+
+
+# %% Use two crustal layers and four lithospheric mantle layers.
+upper = stack(bot, top, up, 36)
+wedge = stack(slab_top, bot, slab_faces, 34)
+for t in (upper, wedge):
+    q = tet_quality(X, t)
+    print("tet quality", len(t), q.min(), (q < 0.01).sum())
+solid = solid_layers()
+
+
+# %% Isolate the unfilled mantle cavity.
+def exposed(t):
+    f = t[:, [[1, 2, 3], [0, 3, 2], [0, 1, 3], [0, 2, 1]]].reshape(-1, 3)
+    a, b, c = np.sort(f, axis=1).T
+    key = (a * len(X) + b) * len(X) + c
+    _, idx, cnt = np.unique(key, return_index=True, return_counts=True)
+    assert cnt.max() == 2
+    return f[idx[cnt == 1]]
+
+
+def outside(f):
+    a, b, c = np.sort(f, axis=1).T
+    _, idx, cnt = np.unique((a * len(X) + b) * len(X) + c, return_index=True, return_counts=True)
+    assert cnt.max() == 2
+    return f[idx[cnt == 1]]
+
+
+outer = outside(np.vstack([exposed(t) for t in [upper, wedge, solid]]))
+W = walls(X)
+on_side = (W[outer] < 1.0e-6).all(1)
+on_top = (np.linalg.norm(X[outer], axis=2) > R - 1.0e-6).all(1)
+print("outer", len(outer), on_side.sum(0), on_top.sum(), len(st))
+inner = outer[~(on_top | on_side.any(1))]
+border = rim(inner)
+
+# %% Tie the four remeshed walls to the original lower boundary.
+start = len(X)
+shell = grid.extract_surface(algorithm="dataset_surface")
+bot = shell.regular_faces[
+    (np.linalg.norm(shell.points, axis=1)[shell.regular_faces] < R - 999.99).all(1)
+]
+ids, ind = np.unique(bot, return_inverse=True)
+lower = ind.reshape(-1, 3) + len(X)
+X = np.vstack([X, shell.points[ids]])
+print(len(lower), len(X))
+lowrim = rim(lower)
+corners = []
+for edge in [border, lowrim]:
+    v = np.unique(edge)
+    mid = walls(X[v]) < 1e-6
+    corners.append([v[mid[:, j] & mid[:, j - 1]].item() for j in range(4)])
+lines = []
+for a, b in zip(*corners):
+    path = np.linspace(X[a], X[b], 13)
+    nodes = np.r_[a, len(X) + np.arange(len(path) - 2), b]
+    X = np.vstack((X, path[1:-1]))
+    lines.append(np.column_stack([nodes[:-1], nodes[1:]]))
+ends = np.array([sw, se, ne, nw])
+sides = []
+for j in range(4):
+    edges = np.vstack([border, lowrim])
+    edge = edges[(walls(X[edges.ravel()])[:, j] < 1e-6).reshape(-1, 2).all(1)]
+    loop = ps._single_loop(np.vstack([edge, lines[j], lines[(j + 1) % 4]]), "wall")
+    a, b = ends[[j, (j + 1) % 4]]
+    length = np.linalg.norm(b - a) * 110
+    param = uv(X[loop])[:, j % 2]
+    xy = np.column_stack(
+        [(param if j < 2 else 1 - param) * length, np.linalg.norm(X[loop], axis=1)]
+    )
+    faces, extra = ps._gmsh_fill_2d(xy, list(range(len(loop))), [], size_of=lambda x, y: 80.0)
+    extra = np.array(extra)
+    ll = np.radians(a + (b - a) * extra[:, :1] / length)
+    lon, lat = ll.T
+    new = (
+        np.column_stack((np.cos(lat) * np.cos(lon), np.cos(lat) * np.sin(lon), np.sin(lat)))
+        * extra[:, 1:2]
+    )
+    sides.append(np.r_[loop, len(X) + np.arange(len(new))][faces])
+    X = np.vstack((X, new))
+    print("side", j, len(faces))
+mantle_shell = np.vstack([inner, lower, *sides])
+assert not len(rim(mantle_shell))
+ids, ind = np.unique(mantle_shell, return_inverse=True)
+
+
+# %% Test disjoint triangles for crossings, grouping by size to prune distant pairs.
+def intersecting(xyz, f):
+    a = xyz[f]
+    lo = a.min(1)
+    hi = a.max(1)
+    centers = (lo + hi) / 2
+    r = np.linalg.norm((lo - hi) / 2, axis=1)
+    groups = np.floor(np.log2(np.maximum(1, r))).astype(int)
+    groups = [np.flatnonzero(groups == k) for k in np.unique(groups)]
+    bad = []
+    for k, g in enumerate(groups):
+        t = cKDTree(centers[g])
+        for h in groups[k:]:
+            l = t.sparse_distance_matrix(
+                cKDTree(centers[h]), r[g].max() + r[h].max(), output_type="coo_matrix"
+            )
+            i, j = g[l.row], h[l.col]
+            ok = ((lo[i] <= hi[j]) & (hi[i] >= lo[j])).all(1)
+            if g is h:
+                ok &= i < j
+            i, j = i[ok], j[ok]
+            ok = ~(f[i, :, None] == f[j, None, :]).any((1, 2))
+            for u, v in zip(i[ok], j[ok]):
+                if vtk.vtkTriangle.TrianglesIntersect(*a[u], *a[v]):
+                    bad.append((u, v))
+    return np.array(bad, dtype=int).reshape(-1, 2)
+
+
+# %% Repair deep edge crossings before filling. Move only the six layers
+# below the slab top, penalising thin cells around the repaired edge.
+T = mantle_shell
+bad = intersecting(X[ids], ind.reshape(-1, 3))
+print(len(bad), "crossing pairs")
+n = len(plate.points) // 3
+end = start - 6 * n
+columns = plate_tri
+e, c = np.unique(
+    np.sort(columns[:, [[0, 1], [1, 2], [2, 0]]].reshape(-1, 2)), axis=0, return_counts=True
+)
+e = e[c == 1]
+neighbors = csr_matrix((np.ones(len(e)), e.T), shape=(n, n))
+neighbors = (neighbors + neighbors.T) / 2
+
+
+def touched(bad):
+    b = np.unique(T[bad])
+    return np.unique((b[(b >= end) & (b < start)] - end) % n)
+
+
+X0 = X.copy()
+
+
+def grow(faces, ids):
+    return np.unique(faces[np.isin(faces, ids).any(1)])
+
+
+def fit(x, tet, active, target):
+    t = tet[np.isin(tet, active).any(1)]
+    v, ix = np.unique(t, return_inverse=True)
+    ix = ix.reshape(-1, 4)
+    j = np.searchsorted(v, active)
+    local = x[v].copy()
+    reference = local[j].copy()
+    edges = np.array([[1, 2, 3], [0, 2, 3], [0, 1, 3], [0, 1, 2]])
+    h = np.linalg.norm(local[ix[:, :, None]] - local[ix[:, edges]], axis=3).prod(2).max(1)
+
+    def obj(d):
+        local[j] = reference + d.reshape(-1, 3)
+        a, b, c = (local[ix[:, 1:]] - local[ix[:, :1]]).transpose(1, 0, 2)
+        volume = np.sum(a * np.cross(b, c), axis=1)
+        margin = volume / h - 0.018
+        k = margin < 0
+        err = local[j] - target
+        fac = 1e6
+        cost = 0.5 * ((err**2).sum() + fac * (margin[k] ** 2).sum())
+        u, v, w = np.cross(b[k], c[k]), np.cross(c[k], a[k]), np.cross(a[k], b[k])
+        g = np.zeros_like(local)
+        np.add.at(
+            g,
+            ix[k],
+            (fac * margin[k] / h[k])[:, None, None] * np.stack((-u - v - w, u, v, w), axis=1),
+        )
+        return cost, (err + g[j]).ravel()
+
+    result = minimize(
+        obj, np.zeros(reference.size), jac=True, method="L-BFGS-B", options={"maxiter": 300}
+    )
+    obj(result.x)
+    x[active] = local[j]
+    assert signed(x, t).min() > 0
+
+
+hot = touched(bad)
+for it in range(6):
+    if not len(bad):
+        break
+    local = grow(e, grow(e, hot))
+    active = grow(columns, local)
+    assert not np.isin(active, plate_tri[: len(oc_faces)]).any()
+    indices = end + np.arange(6)[:, None] * n + active
+    target = X[indices].copy()
+    match = np.searchsorted(active, local)
+    for k in range(6):
+        a = X[end + k * n : end + (k + 1) * n]
+        smoothed = neighbors @ (neighbors @ a)
+        target[k, match] = 0.15 * a[local] + 0.85 * (neighbors @ smoothed)[local]
+    fit(X, solid, indices.ravel(), target.reshape(-1, 3))
+    patch = np.flatnonzero(np.isin(T, indices).any(1))
+    # all nearby triangles
+    subset = np.unique(
+        np.concatenate(cKDTree(X[T].mean(1)).query_ball_point(X[np.unique(T[patch])], 100.0))
+    )
+    bad = subset[intersecting(X, T[subset])]
+    print(it, "bad", len(bad))
+    if not len(bad):
+        break
+    hot = touched(bad)
+
+assert not len(intersecting(X[ids], ind.reshape(-1, 3)))
+shift = np.linalg.norm(X - X0, axis=1)
+print("Deep edge repair:", (shift > 1.0e-8).sum(), "nodes, maximum shift (km)", shift.max())
+
+# %% Fill the remaining mantle and check every cavity triangle.
+added, t, moved, m = ps._gmsh_fill_plain_3d(X[ids], ind.reshape(-1, 3), 80.0)
+assert not moved and m == len(ids)
+mantle = np.r_[ids, len(X) + np.arange(len(added) - m)][t]
+X = np.vstack((X, added[m:]))
+
+assert not len(outside(np.vstack([mantle_shell, exposed(mantle)])))
+assert signed(X, mantle).min() > 0
+
+# %% Match each material interface by its three global vertex IDs.
+ocean_count = (plate["Subducted"] == 0).sum() // 2
+n_faces = plate.n_cells // 2
+materials = [
+    "OceanicCrust",
+    "OceanicMantle",
+    "SlabCrust",
+    "SlabMantle",
+    "OverridingPlate",
+    "Mantle",
+]
+blocks = solid.reshape(6, n_faces, 3, 4)
+parts = [
+    blocks[:2, :ocean_count],
+    blocks[2:, :ocean_count],
+    blocks[:2, ocean_count:],
+    blocks[2:, ocean_count:],
+    upper,
+    np.vstack([wedge, mantle]),
+]
+parts = [np.ascontiguousarray(t.reshape(-1, 4)) for t in parts]
+
+
+def keys(f):
+    a, b, c = np.sort(f, axis=1).T.astype(np.int64)
+    return (a * len(X) + b) * len(X) + c
+
+
+skins = [exposed(t) for t in parts]
+face_keys = [keys(f) for f in skins]
+pairs = {}
+for i, j in combinations(range(6), 2):
+    k, a, b = np.intersect1d(face_keys[i], face_keys[j], return_indices=True)
+    if len(k):
+        pairs[i, j] = skins[i][a]
+        print(materials[i], materials[j], len(k))
+skin = outside(np.vstack(skins))
+D = walls(X)
+tags = {}
+for j, name in enumerate(["South", "East", "North", "West"]):
+    tags[name] = skin[(D[skin, j] < 1.0e-6).all(1)]
+r = np.linalg.norm(X, axis=1)
+tags["Upper"] = skin[(r[skin] > R - 1e-6).all(1)]
+tags["Lower"] = skin[(r[skin] < R - 999.999999).all(1)]
+print("skin", len(skin), {k: len(t) for k, t in tags.items()})
+assert len(np.unique(np.concatenate([np.unique(t) for t in parts]))) == len(X)
+assert D.min() > -1e-5 and r.min() >= R - 1000 - 1e-6 and r.max() <= R + 1e-6
+assert sum(map(len, tags.values())) == len(skin)
+np.testing.assert_array_equal(np.sort(keys(tags["Upper"])), np.sort(keys(surface.regular_faces)))
+
+
+def scores(t):
+    return np.concatenate(
+        [np.sign(signed(X, b)) * _metrics(X[b])[1] for b in np.array_split(t, 1 + len(t) // 80000)]
+    )
+
+
+# %% Smooth low-quality cells with boundaries and interfaces locked.
+fixed = np.zeros(len(X), bool)
+fixed[np.vstack(skins)] = True
+# Optimise free vertices only. Reject moves that create poor neighbours.
+for name, t in zip(materials, parts):
+    q = scores(t)
+    for step in range(3):
+        free = np.unique(t[q < 0.01])
+        free = free[~fixed[free]]
+        if not len(free):
+            break
+        index = np.full(len(X), len(free))
+        index[free] = np.arange(len(free))
+        rows = np.flatnonzero((index[t] < len(free)).any(1))
+        patch = t[rows]
+        local = index[patch]
+        original = X[patch]
+        scale = np.full(len(free) + 1, np.inf)
+        np.minimum.at(scale, local, np.linalg.norm(np.ptp(original, axis=1), axis=1)[:, None])
+        scale = scale[:-1, None]
+        floor = np.maximum(0.91 * q[rows], 0.0106)
+        result = minimize(
+            _loss,
+            np.zeros(3 * len(free)),
+            args=(original, scale, local, floor, 1e-7),
+            jac=True,
+            method="L-BFGS-B",
+            options=dict(maxiter=150, ftol=1e-14),
+        )
+        before = X[free].copy()
+        X[free] += scale * result.x.reshape(-1, 3)
+        updated = scores(patch)
+        while True:
+            reject = updated < np.minimum(0.01, q[rows]) - 1e-10
+            if not reject.any():
+                break
+            reset = np.unique(local[reject])
+            reset = reset[reset < len(free)]
+            X[free[reset]] = before[reset]
+            updated = scores(patch)
+        q[rows] = updated
+    assert q.min() > 0
+    print(name, len(t), q.min(), (q < 0.01).sum())
+# %% Check the final tetrahedra independently in VTK convention.
+def validate_faces(tets, n_vertices, n_exterior):
+    """Every interior face must occur exactly twice with opposite winding."""
+    faces = tets[:, [[1, 2, 3], [0, 3, 2], [0, 1, 3], [0, 2, 1]]].reshape(-1, 3)
+    a, b, c = faces.T
+    parity = (a > b) ^ (a > c) ^ (b > c)
+    a, b, c = np.sort(faces, axis=1).T
+    key = (a * n_vertices + b) * n_vertices + c
+    order = key.argsort()
+    ordered = key[order]
+    pairs = np.flatnonzero(ordered[1:] == ordered[:-1])
+    assert np.all(np.diff(pairs) > 1)
+    assert len(faces) - 2 * len(pairs) == n_exterior
+    assert np.all(parity[order[pairs]] != parity[order[pairs + 1]])
+    print(f"{len(pairs):,} shared faces, {n_exterior:,} exterior faces")
+
+
+cells = np.vstack(parts)
+validate_faces(cells, len(X), len(skin))
+region = np.repeat(np.arange(1, 7, dtype=np.int32), list(map(len, parts)))
+volume = pv.UnstructuredGrid({pv.CellType.TETRA: cells}, X)
+quality = volume.cell_quality("scaled_jacobian")["scaled_jacobian"]
+print("Final", len(cells), quality.min(), (quality < 0.01).sum())
+assert quality.min() > 0
+volume.cell_data["Material"] = region
+volume.cell_data["scaled_jacobian"] = quality
+volume.save(output / "conforming.vtu")
+volume.extract_cells(quality < 0.01).save(output / "low_quality.vtu")
+# %% DMPlex uses the opposite tetrahedron orientation and Earth radii.
+dm = PETSc.DMPlex().createFromCellList(
+    3,
+    np.ascontiguousarray(cells[:, [1, 0, 2, 3]], dtype=PETSc.IntType),
+    np.ascontiguousarray(X / R),
+    interpolate=True,
+    comm=PETSc.COMM_WORLD,
+)
+
+v0, v1 = dm.getDepthStratum(0)
+assert v1 - v0 == len(X) and dm.getHeightStratum(0) == (0, len(cells))
+
+
+def label(name, value, points):
+    if not dm.hasLabel(name):
+        dm.createLabel(name)
+    index = PETSc.IS().createGeneral(np.asarray(points, dtype=PETSc.IntType), comm=PETSc.COMM_SELF)
+    dm.getLabel(name).setStratumIS(value, index)
+    index.destroy()
+
+
+label("Elements", 99999, np.arange(len(cells)))
+for value, name in enumerate(materials, 1):
+    points = np.flatnonzero(region == value)
+    label("Material", value, points)
+    label(name, 1, points)
+
+
+def entities(f):
+    return np.array([dm.getFullJoin(row).item() for row in np.asarray(f + v0, dtype=PETSc.IntType)])
+
+
+codes = dict(Lower=1, Upper=2, South=3, North=4, West=5, East=6)
+exterior_ids = []
+for name, faces in tags.items():
+    points = entities(faces)
+    assert all(dm.getSupportSize(int(p)) == 1 for p in points)
+    exterior_ids.append(points)
+    label(name, codes[name], points)
+    dm.labelComplete(dm.getLabel(name))
+    print(name, len(points))
+label("All_Boundaries", 1001, np.concatenate(exterior_ids))
+interfaces = {
+    (0, 1): "OceanicMoho",
+    (0, 2): "CrustJoin",
+    (1, 3): "LithosphereJoin",
+    (1, 5): "OceanicLAB",
+    (2, 3): "SlabMoho",
+    (2, 4): "Megathrust",
+    (2, 5): "SlabCrustMantleContact",
+    (3, 5): "SlabMantleContact",
+    (4, 5): "UpperPlateBase",
+}
+assert pairs.keys() == interfaces.keys()
+for value, ((i, j), name) in enumerate(interfaces.items(), 11):
+    points = entities(pairs[i, j])
+    support = np.array([dm.getSupport(int(p)).copy() for p in points])
+    assert (np.sort(region[support], axis=1) == [i + 1, j + 1]).all()
+    codes[name] = value
+    label(name, value, points)
+    print(name, len(points))
+for code, name in enumerate(["OceanicPlate", "UpperPlate"], 1):
+    label(name, 1, entities(surface.regular_faces[surface["Plate"] == code]))
+d, idx = cKDTree(X).query(line.points)
+assert d.max() < 1.0e-6
+label("SundaTrench", 1, entities(idx[line.lines.reshape(-1, 3)[:, 1:]]))
+model = uw.discretisation.Mesh(
+    dm,
+    degree=1,
+    boundaries=Enum("boundaries", codes),
+    coordinate_system_type=uw.coordinates.CoordinateSystemType.SPHERICAL,
+)
+
+model.write(str(output / "conforming.h5"), petsc_format=True)
+# Check persisted label counts, including the combined exterior.
+with h5py.File(output / "conforming.h5") as checkpoint:
+
+    def count(name, code=1):
+        return len(checkpoint[f"labels/{name}/{code}/indices"])
+
+    for code, name in enumerate(materials, 1):
+        assert count("Material", code) == count(name) == len(parts[code - 1])
+    assert count("All_Boundaries", 1001) == len(skin)
+    assert count("Elements", 99999) == len(cells)
+    assert count("SundaTrench") == line.n_cells
+    for key, name in interfaces.items():
+        assert count(name, codes[name]) == len(pairs[key])
+    for code, name in enumerate(["OceanicPlate", "UpperPlate"], 1):
+        assert count(name) == (surface["Plate"] == code).sum()
+    for name in tags:
+        assert count(name, codes[name]) == dm.getLabel(name).getStratumSize(codes[name])
+print("Checkpoint labels verified")
+# %% Slice the actual tetrahedra across Sumatra, without vertical exaggeration.
+centre = line.points[np.argmin(abs(np.degrees(np.arcsin(line.points[:, 2] / R)) + 2))] / R
+east = np.cross([0, 0, 1], centre)
+east /= np.linalg.norm(east)
+axis = (east + np.cross(centre, east)) / np.sqrt(2)
+cut = volume.slice(normal=np.cross(centre, axis), origin=(0, 0, 0))
+p = cut.points
+cut.points = np.column_stack(
+    (R * np.arctan2(p @ axis, p @ centre), np.zeros(len(p)), np.linalg.norm(p, axis=1) - R)
+)
+section = cut.clip_box(bounds=(-420, 880, -1, 1, -740, 1), invert=False)
+palette = ["#14b4be", "#22618a", "#ed6449", "#983858", "#edb44d", "#9faebb"]
+names = ["Oceanic crust", "Oceanic mantle", "Slab crust", "Slab mantle", "Upper plate", "Mantle"]
+plot = pv.Plotter(window_size=(1250, 900))
+for i, (name, color) in enumerate(zip(names, palette), 1):
+    patch = section.extract_cells(section["Material"] == i)
+    if patch.n_cells:
+        plot.add_mesh(patch, color=color, lighting=False, label=name)
+plot.add_text("Sumatra   /   Conforming regions", font_size=17, color="#253b51")
+for z in (0, 90, 300, 660):
+    plot.add_point_labels(
+        [[-510.0, 0.0, -z]],
+        [f"{z} km"],
+        show_points=False,
+        shape=None,
+        font_size=17,
+        text_color="#253b51",
+        always_visible=True,
+    )
+plot.add_legend(bcolor="#eff1f3", size=(0.22, 0.2), loc="lower right")
+show(plot, "conforming_section", direction=(0, -1, 0), scale=565, legend=False)
+
+# %% Inspect the joined plate and slab in 3D with the overriding plate hidden.
+plot = pv.Plotter(window_size=(1100, 880))
+for i in (1, 2, 3, 4):
+    part = volume.extract_cells(volume["Material"] == i)
+    plot.add_mesh(
+        part.extract_surface(algorithm="dataset_surface"),
+        color=palette[i - 1],
+        label=names[i - 1],
+        ambient=0.38,
+    )
+plot.add_mesh(line, color="#283543", line_width=3, label="Sunda trench")
+show(plot, "conforming_plate", direction=radial + np.array([0, 0, 3]))
+
+
+# %% Zoom in on the trench to inspect the shared tetrahedral faces.
+detail = cut.clip_box(bounds=(-100, 190, -1, 1, -145, 1), invert=False)
+plot = pv.Plotter(window_size=(1250, 900))
+for i, color in enumerate(palette, 1):
+    patch = detail.extract_cells(detail["Material"] == i)
+    if patch.n_cells:
+        plot.add_mesh(patch, color=color, lighting=False, show_edges=True, edge_color="#253b51")
+plot.add_text("Sunda trench   /   Mesh section", font_size=17, color="#253b51")
+show(plot, "conforming_trench", direction=(0, -1, 0), scale=115, legend=False)
