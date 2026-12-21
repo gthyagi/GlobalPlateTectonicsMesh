@@ -4,17 +4,22 @@ Our goal is to embed an **entire tectonic plate** in a spherical Underworld3
 (UW3) mantle mesh. We want to follow the plate from its surface boundaries
 into the mantle and resolve how it interacts with neighbouring plates.
 
-## Plate geometry
+## Plate geometry and datasets
 
-| Component | What the mesh needs to capture |
-| --- | --- |
-| Oceanic lithosphere | Distinguish the oceanic crust from the lithospheric mantle beneath it. |
-| Subducting plate | Follow the lithosphere through the trench into the mantle. The slab is the subducted part of that plate. |
-| Upper plate | Represent the overriding plate separately and resolve its contact with the descending plate. |
-| Plate boundaries | Trace subduction zones, spreading ridges, transform faults and collision zones around the plate. Preserve connections at junctions. |
+The [data guide](data/README.md) explains how to access the local
+`PlateTectonicsTools` collection through `data/PlateTectonicsTools`.
 
-Local refinement keeps narrow boundaries and thin layers well resolved while
-allowing larger cells in the surrounding mantle.
+| Mesh component | Available datasets | What they constrain |
+| --- | --- | --- |
+| Oceanic crust | Hasterok `plates.shp` and `oc_boundaries.shp`, GEBCO `gebco5x5.grd`, sediment thickness `sedmap.grd` | Map oceanic areas and estimate the top of the crust beneath sediments. The Moho requires a separate depth model. |
+| Lithosphere | `global_gprv.shp` and seafloor age `interp_age.3.2g.nc` | Delineate geological provinces. A cooling model can estimate oceanic lithosphere thickness from age. |
+| Slabs | USGS Slab2 depth, dip, strike and thickness grids | Trace the subducted plate in 3D. Slab thickness and the width of the weak zone are separate quantities. |
+| Upper plate | Hasterok `plates.shp`, `PB2002_plates.json` and Slab2 depths | Use the direction of increasing slab depth to identify the overriding plate and map the interface. |
+| Plate boundaries | `plate_boundaries.shp`, `PB2002_steps.json` and `trenches_usgs_2017.csv` | Locate trenches, ridges, transforms and collision zones to label and refine the mesh. |
+
+The LITHO1.0 notebooks in `gmsh_workflows/PlateBoundaries/` use the external
+`litho1pt0` package to query layer depths. The collection contains the notebooks
+but no standalone Moho or lithosphere–asthenosphere boundary grids.
 
 ## Plate boundary approaches
 
@@ -27,17 +32,9 @@ Its physical width can stay fixed as the mesh resolution changes.
 | Conforming surface | `add_conforming_sheet()` creates shared faces. Weakening adjacent cells makes the zone width depend on cell size. |
 | Split-node fault | `add_fault()` duplicates nodes so a slip law can allow relative motion across the interface. |
 
-## Datasets and current scope
+## Current scope
 
-The meshing datasets are in `PlateTectonicsTools`, alongside this repository.
-The local link `data/PlateTectonicsTools` points to that collection. See the
-[data guide](data/README.md) for file locations and setup.
-
-**Sumatra is the first boundary test.** We use the USGS Slab2 Sumatra depth
-grid to embed the subduction interface as a surface or a ribbon. The tests
-verify geometry and mesh quality. The full plate volumes, rheology and plate
+The Sumatra tests use the **USGS Slab2 depth grid** to embed the interface
+as a surface or a weak zone. The other datasets are candidates for the full
+plate model. The tests check mesh geometry and quality. Rheology and plate
 motion remain future work.
-
-For the plate model, we will compare PB2002 plate polygons and boundary lines
-with regional trench data. We still need to select constraints for crustal
-and lithospheric thickness.
