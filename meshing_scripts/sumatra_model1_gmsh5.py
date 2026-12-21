@@ -35,8 +35,8 @@ try:
 finally:
     gmsh.finalize()
 source = Path.home() / "phd_tg/phd_b2023/model_shapes_3d/model_83_120_-18_25_rot/qgis_files"
-baseline = root / "output/model_1/tip_2p5km"
-out = root / "output/model_1/slab_base_2p5km"
+baseline = root / "output/model_1/slab_base_2p5km"
+out = root / "output/model_1/java_base_2p5km"
 tip_spacing_km = 2.5
 out.mkdir(parents=True, exist_ok=True)
 R = 6371.0
@@ -548,6 +548,68 @@ def fit_deep_envelope():
 
 
 fit_deep_envelope()
+
+
+# %% Fit the basal join to the shallow end of the archived dipping profiles.
+def fit_basal_join():
+    # The top trench stays fixed. The LAB has its own seaward footprint.
+    # Use a local tangent plane to measure the outer envelope of the samples.
+    xy = ll * km
+    src = clouds[2]
+    samples_xy = src[:, :2] * km
+    tree = cKDTree(samples_xy)
+    trace = xy[seam]
+    neighbors = trace[cKDTree(trace).query(trace, k=13)[1]]
+    centered = neighbors - neighbors.mean(axis=1, keepdims=True)
+    normal = np.linalg.eigh(centered.transpose(0, 2, 1) @ centered)[1][:, :, 0]
+    delta = samples_xy[tree.query(trace, k=90)[1]] - trace[:, None]
+    normal *= -np.sign((normal * delta.mean(axis=1)).sum(axis=1))[:, None]
+    across = np.einsum("ijk,ik->ij", delta, normal)
+    along = np.einsum("ijk,ik->ij", delta, normal[:, ::-1] * [-1, 1])
+    reach = np.maximum(0, (across - along**2 / 35).max(1))
+    # Spread the shift smoothly across both sides of the shared base.
+    nodes = np.union1d(slab_ids, np.unique(ocean_faces))
+    nodes = nodes[separation[nodes] < 90]
+    dist, idx = cKDTree(trace).query(xy[nodes], k=30)
+    w = np.exp(-(dist**2 - dist[:, :1] ** 2) / (2 * 16**2))
+    w /= w.sum(1, keepdims=True)
+    shift = np.einsum("ij,ijk->ik", w, (normal * reach[:, None])[idx])
+    taper = np.clip((90 - separation[nodes]) / 80, 0, 1)
+    taper *= np.clip(wall_dist[nodes] * km / 100, 0, 1)
+    taper[np.isin(nodes, outer)] = 0
+    # Limit this reconstruction to the Java segment with a uniform incoming LAB.
+    taper *= np.clip((ll[nodes, 0] - 102) / 1.5, 0, 1) * np.clip((110 - ll[nodes, 0]) / 1.5, 0, 1)
+    keep = taper > 0
+    nodes, shift, taper = nodes[keep], shift[keep], taper[keep]
+    # Fit a local plane in depth to avoid bias at the edge of the cloud.
+    for layer, domain in [(sl_b, slab_ids), (oc_b, np.unique(ocean_faces))]:
+        use = np.isin(nodes, domain)
+        j = nodes[use]
+        t = taper[use, None]
+        length = np.linalg.norm(layer[j], axis=1)
+        direction = layer[j] / length[:, None]
+        moved = xyz(ll[j] + shift[use] / km)
+        unit = direction + t * (moved - directions[j])
+        unit /= np.linalg.norm(unit, axis=1)[:, None]
+        depth = R - length
+        if layer is sl_b:
+            query = km * np.degrees(
+                np.c_[np.arctan2(unit[:, 1], unit[:, 0]), np.arcsin(unit[:, 2])]
+            )
+            ds, nn = tree.query(query, k=12)
+            design = np.concatenate(
+                (np.ones((*ds.shape, 1)), samples_xy[nn] - query[:, None]), axis=2
+            )
+            weighted = design.transpose(0, 2, 1) / (1 + ds[:, None] ** 2)
+            fitted = np.linalg.solve(weighted @ design, weighted @ src[nn, 2, None])[:, 0, 0]
+            depth += t[:, 0] * (fitted - depth)
+        layer[j] = unit * (R - depth[:, None])
+    oc_b[seam] = sl_b[seam]
+    active = np.intersect1d(nodes, slab_ids)
+    raw_b[active] = sl_b[active]
+
+
+fit_basal_join()
 
 assert np.linalg.norm(sl_b - raw_b, axis=1).max() <= 1
 
@@ -1738,9 +1800,9 @@ def compare_slab_base(surface, sample, ll, near, error):
     east = np.cross([0.0, 0.0, 1.0], radial)
     east /= np.linalg.norm(east)
     north = np.cross(radial, east)
-    look = east + 0.72 * north - 0.30 * radial
-    center = anchor + radial * 55 + north * 48 - east * 58
-    subset = np.linalg.norm(sample - anchor, axis=1) < 285
+    look = 0.5 * east - north + 0.52 * radial
+    center = anchor + north * 16
+    subset = np.linalg.norm(sample - anchor, axis=1) < 65
     cloud = pv.PolyData(sample)
     cloud["BeforeKm"] = old_error
     cloud["AfterKm"] = error
@@ -1761,12 +1823,12 @@ def compare_slab_base(surface, sample, ll, near, error):
             p95_km=float(np.percentile(q, 95)),
             over_1km=int((q > 1).sum()),
             over_20km=int((q > 20).sum()),
-            east_p95_km=float(np.percentile(q[subset], 95)),
+            local_p95_km=float(np.percentile(q[subset], 95)),
         )
         plot.subplot(0, col)
         plot.set_background("#f4f7fa")
         patch = mesh.extract_cells(
-            np.linalg.norm(mesh.points[mesh.regular_faces].mean(1) - anchor, axis=1) < 350
+            np.linalg.norm(mesh.points[mesh.regular_faces].mean(1) - anchor, axis=1) < 68
         )
         patch = patch.clip(normal=radial, origin=anchor + radial * 148)
         plot.add_mesh(
@@ -1784,7 +1846,7 @@ def compare_slab_base(surface, sample, ll, near, error):
             lighting=False,
         )
         plot.add_mesh(pv.Line(anchor, closest[i]), color="#b33622", line_width=9, lighting=False)
-        plot.add_mesh(pv.Sphere(radius=4.2, center=anchor), color="#ef792b", lighting=False)
+        plot.add_mesh(pv.Sphere(radius=1.1, center=anchor), color="#ef792b", lighting=False)
         plot.add_text(
             f"{name}    /    {q[i]:.2f} km", position=(32, 715), font_size=23, color="#122f46"
         )
@@ -1802,7 +1864,7 @@ def compare_slab_base(surface, sample, ll, near, error):
         )
         plot.camera_position = [center + look * 1500, center, radial]
         plot.enable_parallel_projection()
-        plot.camera.parallel_scale = 180
+        plot.camera.parallel_scale = 52
         plot.reset_camera_clipping_range()
     plot.link_views()
     plot.screenshot(out / "base_comparison.png")

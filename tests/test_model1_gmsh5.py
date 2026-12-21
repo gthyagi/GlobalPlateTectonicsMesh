@@ -136,7 +136,31 @@ def test_archived_slab_base_correction():
         assert not np.isclose(depth, 694.720284, atol=1e-5, rtol=0).any()
 
 
-@pytest.mark.parametrize("run", ["tip_2p5km", "slab_base_2p5km"])
+def test_shallow_java_basal_join():
+    previous = OUT.parent / "slab_base_2p5km"
+    folder = OUT.parent / "java_base_2p5km"
+    if not (folder / "base_comparison.json").exists():
+        pytest.skip("Generate the Java basal join and its reference run first")
+    pv = pytest.importorskip("pyvista")
+    cloud = pv.read(folder / "base_residuals.vtp")
+    before, after = cloud["BeforeKm"], cloud["AfterKm"]
+    i = before.argmax()
+    assert cloud.n_points == 79315
+    assert before[i] == pytest.approx(18.4823, abs=0.001)
+    assert after[i] < 1 and after.max() < before.max()
+    local = np.linalg.norm(cloud.points - cloud.points[i], axis=1) < 65
+    assert np.percentile(after[local], 95) < 1
+    assert np.percentile(after, 95) < np.percentile(before, 95)
+    with np.load(previous / "03_inputs.npz") as old, np.load(folder / "03_inputs.npz") as new:
+        for key in ("top", "sl_top", "sl_m", "trench_edges", "seam"):
+            np.testing.assert_array_equal(new[key], old[key])
+        seam = new["seam"]
+        np.testing.assert_array_equal(new["oc_b"][seam], new["sl_b"][seam])
+        deep = np.linalg.norm(old["sl_b"], axis=1) < 6371 - 300
+        np.testing.assert_array_equal(new["sl_b"][deep], old["sl_b"][deep])
+
+
+@pytest.mark.parametrize("run", ["tip_2p5km", "slab_base_2p5km", "java_base_2p5km"])
 def test_deep_tip_resolution_and_geometry(run):
     folder = OUT.parent / run
     if not (folder / "06_tip.json").exists():

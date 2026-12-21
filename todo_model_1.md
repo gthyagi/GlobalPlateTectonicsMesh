@@ -6,7 +6,7 @@ Use the original `model_shapes_3d/model_83_120_-18_25_rot/` files as a reference
 
 ## Deep tip at 2.5 km
 
-The corrected run writes to `output/model_1/slab_base_2p5km/`. Use the command below to
+The current run writes to `output/model_1/java_base_2p5km/`. Use the command below to
 rebuild only the surfaces. Replace `--surfaces-only` with `--check-fills` to
 test Gmsh conformity in all six volumes before volume optimisation.
 
@@ -19,6 +19,21 @@ a side wall or crosses 300 km depth. It bisects shared edges to a maximum spacin
 of 2.5 km and rounds the corners within the existing 1 km displacement budget.
 The 2.5 km spacing applies to the three deep curves. The surrounding surfaces
 and volume interiors retain variable resolution.
+
+## Shallow Java join
+
+The slab base extends seaward of the surface trench. Fitting the shared basal
+join between 102° E and 110° E reduced the error at 106.20° E, 9.28° S from
+18.48 to 0.61 km. Within 65 km the 95th percentile fell from 16.22 to 0.36 km.
+Open `base_comparison.html` to compare with `slab_base_2p5km/`.
+
+The reconstruction moved basal points up to 18.93 km. Where the two archives
+overlap, the join favours the slab. Oceanic LAB samples over 1 km increased
+from 3,212 to 3,554 while slab-base samples over 1 km fell from 9,950 to 9,357.
+All 385,392 surface triangles exceed 0.2 and all six shells close. The volume
+mesh still needs rebuilding for this geometry.
+
+## Earlier eastern wall correction
 
 The PhD notebook clips each horizon independently. At the eastern wall, the old
 reconstruction converted lateral offset into depth and capped the result at
@@ -115,7 +130,8 @@ a slab-base median error of 0.373 km, a 95th percentile of 6.69 km and a maximum
 
 ## Next experiments
 
-- [ ] Investigate the remaining 18.48 km slab-base mismatch near 106.20° E, 9.28° S.
+- [ ] Investigate the 17.64 km deep rim mismatch near 110.77° E, 6.52° S.
+  Review the oceanic and slab base overlap along Java.
   Recheck the upper plate base and the oceanic age discontinuities before filling.
 - [ ] Rebuild the contact front around 30 convex wedges below 8.13°.
   For a tetrahedron at an edge with angle θ, the scaled Jacobian cannot exceed
