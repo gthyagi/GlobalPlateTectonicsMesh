@@ -1,41 +1,48 @@
 # Global Plate Tectonics Mesh
 
-Slab2 maps the curved surface of a subducting plate. To model how easily the
-plates move past one another, we want to represent that surface as a **weak zone**
-in a spherical Underworld3 (UW3) mantle mesh.
+Our goal is to embed an **entire tectonic plate** in a spherical Underworld3
+(UW3) mantle mesh. We want to follow the plate from its surface boundaries
+into the mantle and resolve how it interacts with neighbouring plates.
 
-The challenge is greatest near the trench, where the slab approaches the outer
-boundary. The mesh needs enough detail to follow the slab without moving the
-boundary or creating distorted tetrahedra. Farther away, larger cells keep the
-model affordable to run.
+## Plate geometry
 
-## How we represent the slab
+The [Indo-Australian plate model](todo_indo_aus.md) will bring together these
+parts of the mesh.
 
-Our main approach is a **finite-width weak zone**. UW3 builds a band of
-tetrahedra on both sides of the slab. This lets us change the mesh resolution
-while keeping the physical width of the zone fixed.
+| Component | What the mesh needs to capture |
+| --- | --- |
+| Oceanic lithosphere | Distinguish the oceanic crust from the lithospheric mantle beneath it. |
+| Subducting plate | Follow the lithosphere through the trench into the mantle. The slab is the subducted part of that plate. |
+| Upper plate | Represent the overriding plate separately and resolve its contact with the descending plate. |
+| Plate boundaries | Trace subduction zones, spreading ridges, transform faults and collision zones around the plate. Preserve connections at junctions. |
 
-| Approach | How it works | When to use it |
-| --- | --- | --- |
-| Finite-width weak zone | `place_fault_ribbon()` labels cells around the slab as `WeakZone`. | Model shear distributed across a layer. |
-| Conforming surface | `add_conforming_sheet()` embeds shared faces labelled `Slab`. | Preserve the interface geometry. Weakening adjacent cells gives a width that varies with cell size. |
-| Split-node fault | `add_fault()` duplicates nodes along the interface. | Model an explicit velocity jump using a slip law. |
+Local refinement keeps narrow boundaries and thin layers well resolved while
+allowing larger cells in the surrounding mantle.
 
-The Sumatra script generates and checks the mesh. It does not yet assign
-viscosity or solve for plate motion. The next step is to compare plate coupling
-with and without weakening.
+## Plate boundary approaches
 
-## Datasets
+Our primary approach is to embed an interface as a **finite-width weak zone**.
+Its physical width can stay fixed as the mesh resolution changes.
 
-The current model uses the **USGS Slab2 Sumatra depth grid**. We convert
-longitude, latitude and depth to Cartesian coordinates and triangulate
-neighbouring samples. The model sets the weak-zone width independently.
+| Approach | Representation in UW3 |
+| --- | --- |
+| Finite-width weak zone | `place_fault_ribbon()` labels a band of cells for distributed shear. |
+| Conforming surface | `add_conforming_sheet()` creates shared faces. Weakening adjacent cells makes the zone width depend on cell size. |
+| Split-node fault | `add_fault()` duplicates nodes so a slip law can allow relative motion across the interface. |
 
-The [data guide](data/README.md) explains how to link the grid and lists
-trench lines and plate boundary datasets for the planned
-[Indo-Australian plate model](todo_indo_aus.md).
+## Datasets and current scope
 
-## Run the Sumatra model
+**Sumatra is the first boundary test.** We use the USGS Slab2 Sumatra depth
+grid to embed the subduction interface as a surface or a ribbon. The tests
+verify geometry and mesh quality. The full plate volumes, rheology and plate
+motion remain future work.
+
+For the plate model, we will compare PB2002 plate polygons and boundary lines
+with regional trench data. We still need to select constraints for crustal
+and lithospheric thickness. See the [data guide](data/README.md) for available
+datasets and local setup.
+
+## Run the Sumatra test case
 
 Use the [UW3 fault-surfaces branch](https://github.com/gthyagi/underworld3/tree/feature/slab2-fault-surfaces).
 From the repository root, activate the Pixi environment.
