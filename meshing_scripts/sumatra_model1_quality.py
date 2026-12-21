@@ -1,6 +1,7 @@
 # %% [markdown]
-# # Sumatra Model 1 — UW3 volume quality repair with fixed geological contacts
+# # Sumatra Model 1 — UW3 volume quality repair with a 1 km interface displacement limit
 # Run after sumatra_model1_mmg3d.py with the serial amr-dev kernel.
+# A rejected run saves diagnostics and raises before exporting any mesh.
 
 # %%
 from pathlib import Path
@@ -16,8 +17,8 @@ root = Path.cwd()
 if root.name == "meshing_scripts":
     root = root.parent
 base = root / "output/model_1/mmgs_all/relaxed"
-out = base / "quality"
-out.mkdir(exist_ok=True)
+out = base / "quality" / "bounded"
+out.mkdir(exist_ok=True, parents=True)
 grid = pv.read(base / "volume.vtu")
 surface = pv.read(base / "surfaces.vtp")
 nodes = np.asarray(surface["VolumeVertex"])
@@ -201,11 +202,11 @@ for cutoff in (0.0, 0.155):
 from underworld3.meshing.geological_repair import _reconnect
 
 
-def reconnect(x, t, r, q):
+def reconnect(x, t, r, q, depth=1):
     blocks = []
     for k in range(1, 7):
         m = r == k
-        block = _reconnect(x, t[m], r[m], q[m], 0.200001, 1)
+        block = _reconnect(x, t[m], r[m], q[m], 0.200001, depth)
         print("Material", k, "before", (q[m] <= 0.2).sum(), "after", summary(block[2]))
         blocks.append(block)
     return tuple(np.concatenate(arr) for arr in zip(*blocks))
@@ -305,6 +306,207 @@ assert np.isin(
     edge_keys(segments), edge_keys(tri[:, [[0, 1], [1, 2], [2, 0]]].reshape(-1, 2))
 ).all()
 curves = {k: segments[lines[k].astype(bool)] for k in lines.cell_data}
+
+
+# %% Allow up to one kilometre of cumulative interface displacement.
+# Work on both sides of each contact together. Keep the outer domain fixed.
+def reshape(points, cells, tri, pairs, q, original, iterations=100, focus=None):
+    external = np.zeros(len(points), bool)
+    external[tri[pairs[:, 1] == 0]] = True
+    geological = np.zeros(len(points), bool)
+    geological[tri] = True
+    active_bad = q <= 0.2
+    if focus is not None:
+        active_bad &= q >= focus
+    moving = np.unique(cells[active_bad])
+    moving = moving[~external[moving]]
+    if not len(moving):
+        return points.copy()
+    index = np.full(len(points), len(moving))
+    index[moving] = np.arange(len(moving))
+    active = np.flatnonzero((index[cells] < len(moving)).any(1))
+    local = index[cells[active]]
+    geo = geological[moving]
+    ref = points.copy()
+    ref[moving[geo]] = original[moving[geo]]
+    old = ref[cells[active]]
+    surface_ids = tri[(index[tri] < len(moving)).any(1)]
+    sf = index[surface_ids]
+    src = ref[surface_ids]
+    scale = np.full(len(moving) + 1, np.inf)
+    np.minimum.at(scale, local, np.linalg.norm(np.ptp(old, axis=1), axis=1)[:, None])
+    scale = scale[:-1, None]
+    if focus is None:
+        scale[geo] = 1.0
+    else:
+        scale *= 0.2
+    floor = np.full(len(active), 0.214)
+    if focus is not None:
+        floor = np.where(q[active] < focus, np.maximum(0.018, 0.99 * q[active]), 0.201)
+    print("Active tetrahedra", len(active), "moving vertices", len(moving), "interface", geo.sum())
+
+    def project(z):
+        w = z.reshape(-1, 3).copy()
+        length = np.maximum(
+            1.0, np.linalg.norm(w[geo] * scale[geo], axis=1, keepdims=True) / 0.999999
+        )
+        w[geo] /= length
+        return w, length
+
+    def objective(z):
+        w, length = project(z)
+        loss, grad = _loss(w.ravel(), old, scale, local, floor, 1e-8)
+        # Penalise small triangle angles using the gradient of the cosine.
+        surface = src + np.vstack((scale * w, np.zeros(3)))[sf]
+        edges = surface[:, [1, 2, 0]] - surface
+        sizes = np.linalg.norm(edges, axis=2)
+        u = edges / sizes[:, :, None]
+        cosine = -(u * u[:, [2, 0, 1]]).sum(2)
+        target = np.sqrt(1 - 0.75 * 0.23**2)
+        i, j = np.where(abs(cosine) > target)
+        co = cosine[i, j]
+        gap = co - np.sign(co) * target
+        loss += 5 * (gap @ gap)
+        du = u[i, j]
+        dv = -u[i, j - 1]
+        left = 10 * gap[:, None] * (dv - co[:, None] * du) / sizes[i, j, None]
+        right = 10 * gap[:, None] * (du - co[:, None] * dv) / sizes[i, j - 1, None]
+        g = np.zeros((len(scale) + 1, 3))
+        np.add.at(g, sf[i, (j + 1) % 3], left)
+        np.add.at(g, sf[i, j - 1], right)
+        np.add.at(g, sf[i, j], -left - right)
+        g = g[:-1] * scale + grad.reshape(-1, 3)
+        direction = w[geo] * scale[geo] / 0.999999
+        grad_geo = g[geo]
+        g[geo] = (
+            grad_geo
+            - np.where(length > 1, direction * (grad_geo * direction).sum(1, keepdims=True), 0)
+        ) / length
+        return loss, g.ravel()
+
+    start = (points[moving] - ref[moving]) / scale
+    sol = minimize(
+        objective,
+        start.ravel(),
+        method="L-BFGS-B",
+        jac=True,
+        options=dict(maxiter=iterations, ftol=1e-14, maxcor=6, gtol=1e-10),
+    )
+    candidate = ref.copy()
+    candidate[moving] += scale * project(sol.x)[0]
+    # Roll back every affected star if a surface or volume floor is breached.
+    while True:
+        qa = _scores(candidate, cells[active])
+        edges = candidate[surface_ids[:, [1, 2, 0]]] - candidate[surface_ids]
+        sizes = np.linalg.norm(edges, axis=2)
+        sj = (
+            2
+            / np.sqrt(3)
+            * np.linalg.norm(np.cross(edges[:, 0], edges[:, 1]), axis=1)
+            / (sizes * sizes[:, [2, 0, 1]]).max(1)
+        )
+        bad = qa < np.minimum(q[active], 0.015) - 1e-10
+        print(summary(qa), sj.min(initial=1.0), bad.sum())
+        if not bad.any() and sj.min(initial=1.0) > 0.2:
+            break
+        reset = np.unique(np.r_[cells[active[bad]].ravel(), surface_ids[sj <= 0.2].ravel()])
+        if np.array_equal(candidate[reset], points[reset]):
+            raise RuntimeError("No feasible rollback")
+        candidate[reset] = points[reset]
+    return candidate
+
+
+def focus_quality(x, cells, tri, pairs, q, original):
+    for focus in (0.115, 0.175, 0.195, 0.199, 0.19995, 0.199999):
+        y = reshape(x, cells, tri, pairs, q, original, iterations=55, focus=focus)
+        quality = _scores(y, cells)
+        print("Focused", focus, summary(quality))
+        if (quality <= 0.2).sum() < (q <= 0.2).sum():
+            q = quality
+            x = y
+    return x, q
+
+
+# Only revisit cavities touched by a change in the previous pass.
+def converge_reconnections(points, cells, r, q, previous):
+    while (q <= 0.2).any():
+        # UW3 appends replacements to the retained cells of each material.
+        nearby = np.zeros(len(points), bool)
+        for k in range(1, 7):
+            a = previous[k - 1]
+            b = cells[r == k]
+            # New tetrahedra always use vertices of a removed cavity.
+            key = (
+                lambda v: np.ascontiguousarray(np.sort(v, axis=1), dtype=np.int64)
+                .view("V32")
+                .ravel()
+            )
+            new = b[~np.isin(key(b), key(a))]
+            nearby[new] = True
+        if not nearby.any():
+            break
+        previous = [cells[r == k] for k in range(1, 7)]
+        for _ in range(2):
+            nearby[cells[nearby[cells].any(1)]] = True
+        region = nearby[cells].all(1)
+        if not (q[region] <= 0.2).any():
+            break
+        blocks = []
+        for k in range(1, 7):
+            m = (r == k) & region
+            keep = (r == k) & ~region
+            sub = _reconnect(points, cells[m], r[m], q[m], 0.200001, 2)
+            blocks.extend([(cells[keep], r[keep], q[keep]), sub])
+        t, s, quality = (np.concatenate(a) for a in zip(*blocks))
+        print("Remaining", (quality <= 0.2).sum())
+        if (quality <= 0.2).sum() >= (q <= 0.2).sum():
+            break
+        cells, r, q = t, s, quality
+    return cells, r, q
+
+
+original = points.copy()
+points = reshape(points, cells, tri, pairs, q, original)
+cells, r, q = reconnect(points, cells, r, _scores(points, cells))
+points, q = focus_quality(points, cells, tri, pairs, q, original)
+
+# Revisit the changed contacts with one and then two layers of neighbours.
+for depth in (1, 2):
+    if (q > 0.2).all():
+        break
+    if depth == 2:
+        previous = [cells[r == k] for k in range(1, 7)]
+    cells, r, q = reconnect(points, cells, r, q, depth)
+    if depth == 2:
+        cells, r, q = converge_reconnections(points, cells, r, q, previous)
+        del previous
+
+# %% Verify topology after reconnection and report cumulative displacement.
+np.testing.assert_array_equal(supports(cells, r, tri, len(points)), pairs)
+displacement = np.linalg.norm(points - original, axis=1)
+geological_ids = np.unique(tri)
+outer_ids = np.unique(tri[pairs[:, 1] == 0])
+assert not displacement[outer_ids].any()
+if displacement[geological_ids].max() > 1:
+    raise RuntimeError("Geological displacement exceeds 1 km")
+
+
+def displacement_stats(vertices):
+    values = displacement[np.unique(vertices)]
+    return dict(
+        vertices=len(values),
+        moved=int((values > 1e-9).sum()),
+        maximum=float(values.max()),
+        mean=float(values.mean()),
+        p95=float(np.percentile(values, 95)),
+    )
+
+
+motion = {"all": displacement_stats(geological_ids)}
+motion.update({name: displacement_stats(tri[mask]) for name, mask in labels.items() if mask.any()})
+motion.update({name: displacement_stats(edges) for name, edges in curves.items() if len(edges)})
+print("Geological displacement (km)", motion["all"])
+
 volume = pv.UnstructuredGrid({10: cells}, points).cell_quality("scaled_jacobian")
 volume.cell_data["Material"] = r
 volume.point_data["ModelVertex"] = np.arange(len(points))
@@ -313,6 +515,7 @@ skin = pv.PolyData(points[ids], np.c_[np.full(len(tri), 3), inv.reshape(-1, 3)])
     "scaled_jacobian"
 )
 skin.point_data["VolumeVertex"] = ids
+skin.point_data["ReshapeKm"] = displacement[ids]
 skin.cell_data["Materials"] = pairs
 skin.cell_data["ParentFace"] = parent
 for name, m in labels.items():
@@ -320,7 +523,20 @@ for name, m in labels.items():
 qs = np.asarray(skin["scaled_jacobian"])
 qv = np.asarray(volume["scaled_jacobian"])
 np.testing.assert_allclose(qv, q, atol=1e-11)
-assert qv.min() > 0.01 and qs.min() > 0.2
+
+
+# Intermediate smoothing floors do not qualify a mesh for export.
+def quality_failures(surface_scores, volume_scores):
+    failures = {}
+    for name, values in (("surface", surface_scores), ("volume", volume_scores)):
+        values = np.asarray(values)
+        if not values.size:
+            raise ValueError(f"Missing {name} quality data")
+        failures[name] = int(np.count_nonzero(~np.isfinite(values) | (values <= 0.2)))
+    return failures
+
+
+failures = quality_failures(qs, qv)
 
 
 def volumes(g):
@@ -330,8 +546,12 @@ def volumes(g):
 
 
 v0, v1 = volumes(grid), volumes(volume)
-np.testing.assert_allclose(v1, v0, rtol=1e-9)
+np.testing.assert_allclose(v1.sum(), v0.sum(), rtol=1e-9)
 report = dict(
+    required_scaled_jacobian="> 0.2",
+    failures=failures,
+    displacement_km=motion,
+    accepted=not any(failures.values()),
     before=summary(grid["scaled_jacobian"]),
     after=summary(qv),
     surface_before=summary(surface["scaled_jacobian"]),
@@ -339,24 +559,18 @@ report = dict(
     volume_change_fraction=(v1 / v0 - 1).tolist(),
     materials={str(k): summary(qv[r == k]) for k in range(1, 7)},
 )
-print(report)
+failed_ids = np.flatnonzero((qv <= 0.2) | ~np.isfinite(qv))
+centroids = points[cells[failed_ids]].mean(axis=1)
+np.savetxt(
+    out / "failing_cells.csv",
+    np.c_[failed_ids, r[failed_ids], qv[failed_ids], centroids],
+    delimiter=",",
+    header="Cell,Material,ScaledJacobian,X_km,Y_km,Z_km",
+    comments="",
+    fmt=["%d", "%d", "%.12g", "%.8f", "%.8f", "%.8f"],
+)
+print("Quality checks", failures)
 (out / "comparison.json").write_text(json.dumps(report, indent=2))
-volume.save(out / "volume.vtu")
-skin.save(out / "surfaces.vtp")
-
-# %% Restore the named curves, surfaces and volume regions in UW3.
-if str(root / "meshing_scripts") in sys.path:
-    from _model1_checkpoint import checkpoint
-else:
-    from meshing_scripts._model1_checkpoint import checkpoint
-checkpoint(volume, out / "volume.h5", tri, labels, curves)
-import h5py
-
-with h5py.File(base / "volume.h5") as original, h5py.File(out / "volume.h5") as repaired:
-    assert set(original["labels"]) == set(repaired["labels"])
-    for key in ("SundaTrench/1", "Megathrust/16"):
-        path = f"labels/{key}/indices"
-        assert len(original[path]) == len(repaired[path])
 
 
 # %% Test whether the fixed triangles permit a volume minimum above 0.2.
@@ -368,6 +582,7 @@ def constrained_edges(points, cells, r, tri, pairs):
 
     limit = 2 * np.arcsin(0.2 / np.sqrt(2))
     rows = []
+    corners = []
 
     def angle(a, b, c, d):
         axis = points[b] - points[a]
@@ -406,6 +621,35 @@ def constrained_edges(points, cells, r, tri, pairs):
             single = abs(_signed_quality(points[[left, right, c[i], d[i]]][None])[0])
             if single <= 0.2:
                 rows.append((k, left, right, np.degrees(theta), single))
+                # Subdivision must retain the first segment at each endpoint.
+                # Its two surface rays stay in the original face sectors if
+                # the adjacent faces are creased. Bound their sine factors.
+                for start, end in ((left, right), (right, left)):
+                    axis = points[end] - points[start]
+                    rays = points[[c[i], d[i]]] - points[start]
+                    cosines = rays @ axis / (np.linalg.norm(axis) * np.linalg.norm(rays, axis=1))
+                    factors = np.sqrt(1 - np.clip(cosines, 0, 1) ** 2)
+                    bound = np.sqrt(2) * np.sin(theta) * factors.prod()
+                    if bound > 0.2:
+                        continue
+                    bends = []
+                    for face, other in ((u[i] // 3, c[i]), (v[i] // 3, d[i])):
+                        adjacent = np.flatnonzero((f == start).any(1) & (f == other).any(1))
+                        (neighbour,) = adjacent[adjacent != face]
+                        a0, b0, c0 = points[f[[face, neighbour]]].transpose(1, 0, 2)
+                        normals = np.cross(b0 - a0, c0 - a0)
+                        n0, n1 = normals / np.linalg.norm(normals, axis=1)[:, None]
+                        bends.append(np.linalg.norm(np.cross(n0, n1)))
+                    if min(bends) > 1e-7:
+                        corners.append((k, start, end, c[i], d[i], np.degrees(theta), bound))
+    np.savetxt(
+        out / "corner_bounds.csv",
+        np.asarray(sorted(corners, key=lambda row: row[-1])).reshape(-1, 7),
+        delimiter=",",
+        fmt=["%d"] * 5 + ["%.8f", "%.9f"],
+        header="Material,Start,End,OppositeA,OppositeB,WedgeDegrees,MaxSJBound",
+        comments="",
+    )
     return rows
 
 
@@ -446,7 +690,12 @@ def compare_quality(detail=False):
         direction = centre
         up = (0, 0, 1)
         scale = 3550
-    for col, (caption, g, s) in enumerate([("Before", grid, surface), ("After", volume, skin)]):
+    for col, (caption, g, s) in enumerate(
+        [
+            ("Before", grid, surface),
+            ("Rejected" if any(failures.values()) else "Passed", volume, skin),
+        ]
+    ):
         plot.subplot(0, col)
         plot.set_background("#f6f9fc")
         if detail:
@@ -475,11 +724,20 @@ def compare_quality(detail=False):
             foot = f"{patch.n_cells} triangles    /    Local minimum SJ  {patch['scaled_jacobian'].min():.4f}"
         else:
             plot.add_mesh(outline, color="#7896ab", line_width=2)
+            if col:
+                trench = pv.PolyData(
+                    points[curves["SundaTrench"]].reshape(-1, 3),
+                    lines=np.c_[
+                        np.full(len(curves["SundaTrench"]), 2),
+                        np.arange(2 * len(curves["SundaTrench"])).reshape(-1, 2),
+                    ],
+                )
             plot.add_mesh(trench, color=title, line_width=4)
             quality = np.asarray(g["scaled_jacobian"])
             low = quality <= 0.2
             centres = g.points[g.cells_dict[10][low]].mean(1)
-            plot.add_points(centres, color="#097f91", point_size=4, lighting=False)
+            if len(centres):
+                plot.add_points(centres, color="#097f91", point_size=4, lighting=False)
             critical = centres[quality[low] < 0.01]
             if len(critical):
                 plot.add_points(critical, color="#f44424", point_size=18, lighting=False)
@@ -516,3 +774,32 @@ def compare_quality(detail=False):
 
 compare_quality()
 compare_quality(detail=True)
+
+
+# %% Export only after both quality checks pass.
+def require_quality(qs, qv):
+    failed = quality_failures(qs, qv)
+    if any(failed.values()):
+        raise RuntimeError(
+            f"Rejected mesh. Scaled Jacobian must exceed 0.2 everywhere. "
+            f"Failing triangles {failed['surface']}, failing tetrahedra {failed['volume']}."
+        )
+
+
+require_quality(skin["scaled_jacobian"], volume["scaled_jacobian"])
+volume.save(out / "volume.vtu")
+skin.save(out / "surfaces.vtp")
+
+# Restore the named curves, surfaces and volume regions in UW3.
+if str(root / "meshing_scripts") in sys.path:
+    from _model1_checkpoint import checkpoint
+else:
+    from meshing_scripts._model1_checkpoint import checkpoint
+checkpoint(volume, out / "volume.h5", tri, labels, curves)
+import h5py
+
+with h5py.File(base / "volume.h5") as original, h5py.File(out / "volume.h5") as repaired:
+    assert set(original["labels"]) == set(repaired["labels"])
+    for key in ("SundaTrench/1", "Megathrust/16"):
+        path = f"labels/{key}/indices"
+        assert len(original[path]) == len(repaired[path])
