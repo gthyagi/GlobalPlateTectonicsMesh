@@ -228,6 +228,62 @@ def test_blended_lithosphere():
                 np.testing.assert_array_equal(inputs["sl_b"][deep], old["sl_b"][deep])
 
 
+def test_fixed_surface_volume():
+    folder = OUT.parent / "northern_margin"
+    if not (folder / "10_acceptance.json").exists():
+        pytest.skip("Generate the six-region review volume first")
+    pv = pytest.importorskip("pyvista")
+    volume = pv.read(folder / "review_volume.vtu")
+    surface = pv.read(folder / "model1_surfaces.vtp")
+    np.testing.assert_array_equal(volume.points[: surface.n_points], surface.points)
+    assert set(np.unique(volume["Material"])) == set(range(1, 7))
+    quality = volume.cell_quality("scaled_jacobian")["scaled_jacobian"]
+    assert np.isfinite(quality).all() and quality.min() > 0
+    assessment = json.loads((folder / "10_acceptance.json").read_text())
+    assert assessment["failed_volume"] == np.count_nonzero(quality <= 0.2)
+    assert assessment["failed_surface"] == 0
+    if assessment["failed_volume"] or assessment["archive_max_km"] > 1:
+        assert not assessment["accepted"]
+
+
+def test_northern_material_transition():
+    from zipfile import ZipFile
+
+    folder = OUT.parent / "northern_margin"
+    if not (folder / "sumatra_model1_surfaces.zip").exists():
+        pytest.skip("Run the northern margin surface reconstruction first")
+    pv = pytest.importorskip("pyvista")
+    with ZipFile(folder / "sumatra_model1_surfaces.zip") as bundle:
+        assert bundle.testzip() is None
+        for name in ("model1_surfaces.vtp", "model1_curves.vtp", "06_curves.npz"):
+            assert bundle.read(name) == (folder / name).read_bytes()
+    skin = pv.read(folder / "model1_surfaces.vtp")
+    curves = pv.read(folder / "model1_curves.vtp")
+    np.testing.assert_array_equal(curves.points, skin.points)
+    for key in ("IndianContinent", "AustralianContinent"):
+        marked = skin[key].astype(bool)
+        assert marked.any() and skin["OceanicLAB"][marked].all()
+    assert not (skin["IndianContinent"] & skin["AustralianContinent"]).any()
+    assert skin.cell_quality("scaled_jacobian")["scaled_jacobian"].min() > 0.2
+    scores = json.loads((folder / "join_quality.json").read_text())
+    current = scores["Blended"]
+    assert current["edges"] == 1359 and current["maximum_deg"] < 5
+    if "Before" in scores:
+        for side in ("ocean", "slab"):
+            before = scores["Before"][side]
+            assert before["northern_samples"] == current[side]["northern_samples"] > 0
+            for metric in ("north_p95_km", "north_maximum_km"):
+                assert current[side]["label"][metric] < before["label"][metric]
+    reference = OUT.parent / "blended_lab_2p5km/03_inputs.npz"
+    if reference.exists():
+        with np.load(reference) as old, np.load(folder / "03_inputs.npz") as new:
+            for key in ("sl_top", "sl_m", "oc_m", "seam", "trench_edges"):
+                np.testing.assert_array_equal(old[key], new[key])
+            deep = np.linalg.norm(old["sl_b"], axis=1) < 6371 - 300
+            np.testing.assert_array_equal(old["sl_b"][deep], new["sl_b"][deep])
+            np.testing.assert_array_equal(new["oc_b"][new["seam"]], new["sl_b"][new["seam"]])
+
+
 @pytest.mark.parametrize(
     "run",
     [
@@ -237,6 +293,7 @@ def test_blended_lithosphere():
         "java_tip_2p5km",
         "east_join_2p5km",
         "blended_lab_2p5km",
+        "northern_margin",
     ],
 )
 def test_deep_tip_resolution_and_geometry(run):

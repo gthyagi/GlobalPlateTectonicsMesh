@@ -6,9 +6,12 @@ Use the original `model_shapes_3d/model_83_120_-18_25_rot/` files as a reference
 
 ## Deep tip at 2.5 km
 
-The current run writes to `output/model_1/blended_lab_2p5km/`. Use the command below to
-rebuild only the surfaces. Replace `--surfaces-only` with `--check-fills` to
-test Gmsh conformity in all six volumes before volume optimisation.
+The current run writes to `output/model_1/northern_margin/`. Open
+`sumatra_model1_surfaces.zip` for the surface mesh, ordered curves, PyVista
+views and validation reports. To rebuild the surfaces, run the command below.
+Use `--review-volume` in place of `--surfaces-only` to also fill and optimise
+all six regions with the surface vertices fixed. The review VTU retains
+the material IDs and cell quality. Check `10_acceptance.json` before use.
 
 ```sh
 PYVISTA_OFF_SCREEN=true ./output/gmsh5/uw3-gmsh5 -u meshing_scripts/sumatra_model1_gmsh5.py --surfaces-only
@@ -20,7 +23,37 @@ of 2.5 km and rounds the corners within the existing 1 km displacement budget.
 The 2.5 km spacing applies to the three deep curves. The surrounding surfaces
 and volume interiors retain variable resolution.
 
-## Shared lithospheric base
+## Northern continental margin
+
+Cells 21, 23 and 25 of the PhD notebook `create_uw_surfaces.ipynb` assign a
+90 km base inside the Indian polygon. The archived slab reaches about 127 km
+in the same area. Reconstruct the two depths separately and smooth the Indian
+mask on a 2 km grid. An 8 km Gaussian scale and double weight for the dipping
+profiles in the overlap gave a narrower transition than the earlier joint fit.
+These are reconstruction choices. A least-squares adjustment reduces the slope
+change across the common edge. The Australian mask remains unchanged.
+
+Compare `basal_section.png` at 21.6° N and rotate `base_comparison.html`.
+The two additional VTK masks classify incoming-base triangle centres by
+the archived polygons. They do not create new material volumes.
+
+| Distance to labelled surface, north of 19° N within 30 km of the trench | Prior 95th percentile | Current 95th percentile |
+|---|---:|---:|
+| Incoming plate, 239 samples | 17.47 km | 11.02 km |
+| Slab base, 734 samples | 17.78 km | 15.75 km |
+
+The largest incoming and dipping vertex shifts were 11.74 and 8.56 km during
+reconstruction. All 383,292 triangles passed with a minimum scaled Jacobian of
+0.200266. The largest bend along the join fell from 12.35° to 3.65°.
+The source depths still conflict, so this is a fitted geological surface.
+
+The fixed-surface review contains 2,556,224 positive tetrahedra. Of these,
+31,206 score at or below 0.2. The smallest scaled Jacobian is 0.000118.
+The 38 narrowest wedges cannot reach 0.2 without changing their geometry.
+Inspect `08_sections.html`, `08_failures.csv` and `08_wedges.csv` before
+revising the volume mesh. Mechanical modelling remains on hold.
+
+## Earlier shared lithospheric base
 
 The PhD notebook saves the oceanic and dipping slab bases separately. Where
 they overlap at different depths, fit one local plane to both point clouds
@@ -180,7 +213,7 @@ a slab-base median error of 0.373 km, a 95th percentile of 6.69 km and a maximum
 ## Next experiments
 
 - [ ] Investigate the 17.37 km discrepancy near 109.04° E, 6.15° S at 653 km depth.
-- [ ] Review the northern continental transition against the PhD material masks.
+- [x] Review the northern continental transition against the PhD material masks.
   Recheck the upper plate base and the oceanic age discontinuities before filling.
 - [ ] Rebuild the contact front around 30 convex wedges below 8.13°.
   For a tetrahedron at an edge with angle θ, the scaled Jacobian cannot exceed

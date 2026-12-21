@@ -35,8 +35,8 @@ try:
 finally:
     gmsh.finalize()
 source = Path.home() / "phd_tg/phd_b2023/model_shapes_3d/model_83_120_-18_25_rot/qgis_files"
-baseline = root / "output/model_1/east_join_2p5km"
-out = root / "output/model_1/blended_lab_2p5km"
+baseline = root / "output/model_1/blended_lab_2p5km"
+out = root / "output/model_1/northern_margin"
 tip_spacing_km = 2.5
 out.mkdir(parents=True, exist_ok=True)
 R = 6371.0
@@ -327,10 +327,12 @@ age[missing] = raw_age[valid][nearest] / 100
 
 # Model 1 treats continental fragments within the incoming plate separately.
 continental = np.zeros(len(age), dtype=bool)
+material_masks = {}
 for region in ("ind", "aus"):
     path = source.parents[1] / "make_boundary_pts" / f"{region}_cont_bd.csv"
     outline = np.loadtxt(path, delimiter=",", skiprows=1, usecols=(1, 2))
-    continental |= Polygon(outline).contains_points(age_xy)
+    material_masks[region] = Polygon(outline)
+    continental |= material_masks[region].contains_points(age_xy)
 
 # Half-space cooling to 100 Ma, then the original 130 km asymptote.
 seconds = age * 1e6 * 365 * 24 * 3600
@@ -641,6 +643,77 @@ def transition_depth(unit, width):
     return np.linalg.solve(system, rhs)[:, 0, 0]
 
 
+def northern_margin(nodes, unit, target):
+    # Only the northern reach intersects the Indian continental margin.
+    # Use a padded 2 km grid so smoothing spans multiple source samples.
+    sigma = 8.0
+    sel = ll[nodes, 1] > 18
+    xy_n = np.degrees(np.c_[np.arctan2(unit[sel, 1], unit[sel, 0]), np.arcsin(unit[sel, 2])])
+    from scipy.ndimage import gaussian_filter, map_coordinates
+
+    scale = np.array([km * np.cos(np.radians(21)), km])
+    origin = xy_n.min(0) - 0.65
+    dims = np.ceil((xy_n.max(0) + 0.65 - origin) * scale / 2).astype(int)
+    grid = np.indices(dims).reshape(2, -1).T * 2 / scale + origin
+    binary = material_masks["ind"].contains_points(grid).reshape(dims).astype(float)
+    field = gaussian_filter(binary, sigma / 2)
+    weight = map_coordinates(field, ((xy_n - origin) * scale / 2).T, order=3).clip(0, 1)
+    # Favour dipping profiles 2:1 in the mixed band. Both pure end
+    # members retain their source depths, including the 90 km continent.
+    weight = weight / (weight + 2 * (1 - weight))
+    # Infer the local dipping base independently of the continental grid.
+    sample = clouds[2]
+    sources = xyz(sample[:, :2]) * R
+    ds, nn = cKDTree(sources).query(unit[sel] * R, k=48)
+    wt = np.exp(-(ds**2 - ds[:, :1] ** 2) / (2 * 10**2))
+    slab_depth = (wt * sample[nn, 2]).sum(1) / wt.sum(1)
+    # Taper back to the joint fit away from the margin.
+    factor = smoothstep(
+        map_coordinates(gaussian_filter(binary, 10), ((xy_n - origin) * scale / 2).T, order=3)
+        / 0.25
+    )
+    target[sel] += factor * (90 * weight + slab_depth * (1 - weight) - target[sel])
+    support = np.zeros(len(nodes))
+    support[sel] = factor
+    return support
+
+
+def fair_margin(nodes, unit, radius, support):
+    sel = support > 0
+    strength = 40.0
+    # Fit the radial slopes of the two triangles on each shared edge.
+    # The sparse solve trades slope continuity against radial movement.
+    from scipy.sparse import coo_matrix, eye
+    from scipy.sparse.linalg import spsolve
+
+    idx = np.full(len(ll), -1)
+    idx[nodes] = np.arange(len(nodes))
+    faces = idx[np.vstack([ocean_faces, slab_faces])]
+    faces = faces[(faces >= 0).all(1) & sel[faces].all(1)]
+    edges = np.sort(faces[:, [[0, 1], [1, 2], [2, 0]]].reshape(-1, 2), axis=1)
+    keys = edges[:, 0] * len(nodes) + edges[:, 1]
+    order = np.argsort(keys)
+    shared = np.where(np.diff(keys[order]) == 0)[0]
+    ab = edges[order[shared]]
+    shared = shared[np.isin(nodes[ab], seam).all(1)]
+    ab = edges[order[shared]]
+    pair = order[np.c_[shared, shared + 1]]
+    other = faces[:, [2, 0, 1]].ravel()[pair]
+    a, b = (unit[ab] * R).transpose(1, 0, 2)
+    line = b - a
+    rel = unit[other] * R - a[:, None]
+    frac = (rel * line[:, None]).sum(2) / (line * line).sum(1)[:, None]
+    inv = 1 / np.linalg.norm(rel - frac[:, :, None] * line[:, None], axis=2)
+    coeff = np.c_[((frac - 1) * inv).sum(1), -(frac * inv).sum(1), inv]
+    J = coo_matrix(
+        (coeff.ravel(), (np.repeat(np.arange(len(ab)), 4), np.c_[ab, other].ravel())),
+        shape=(len(ab), len(nodes)),
+    ).tocsr()
+    free = np.where(support > 0.01)[0]
+    B = J[:, free]
+    radius[free] += spsolve(eye(len(free)) + strength * (B.T @ B), -strength * (B.T @ (J @ radius)))
+
+
 def fit_basal_join(width=12):
     # Centre the shared edge between the trench and first basal sample row.
     xy = ll * km
@@ -670,7 +743,9 @@ def fit_basal_join(width=12):
     unit = current / length[:, None] + (xyz(ll[nodes] + shift / km) - directions[nodes])
     unit /= np.linalg.norm(unit, axis=1)[:, None]
     target = transition_depth(unit, width)
+    support = northern_margin(nodes, unit, target)
     radius = length + taper * (R - target - length)
+    fair_margin(nodes, unit, radius, support * taper)
     joined = unit * radius[:, None]
     ocean = np.isin(nodes, np.unique(ocean_faces))
     oc_b[nodes[ocean]] = joined[ocean]
@@ -1852,27 +1927,32 @@ view_tip(skin)
 
 # %% Compare the same archived UW2 samples with both triangulations.
 def basal_section(old, skin, anchor, ocean, slab):
-    # Cut the labelled meshes at the original outlier. Project archive
-    # samples within one half grid interval into the same vertical plane.
+    # Cut the labelled meshes across the Indian margin. Project archive
+    # samples within half an age-grid interval into the same vertical plane.
     up = anchor / np.linalg.norm(anchor)
     east = np.cross([0, 0, 1], up)
     east /= np.linalg.norm(east)
     north = np.cross(up, east)
-    center = anchor + 6 * up
+    center = anchor + 18 * up
+    normal = -north
     plot = pv.Plotter(shape=(1, 2), window_size=(1800, 680), border=False)
     for col, mesh in enumerate((old, skin)):
         plot.subplot(0, col)
         plot.set_background("#f4f7fa")
-        plot.add_text(("Before", "Blended")[col], position=(35, 599), font_size=22, color="#122f46")
+        plot.add_text(
+            ("Before", "With Indian mask")[col], position=(35, 599), font_size=22, color="#122f46"
+        )
         for label, samples, color, caption, x in [
-            ("OceanicLAB", ocean, "#b35921", "Oceanic base", 35),
+            ("OceanicLAB", ocean, "#b35921", "Incoming plate", 35),
             ("SlabLithosphereBottom", slab, "#006c86", "Slab base", 330),
         ]:
-            section = mesh.extract_cells(mesh[label].astype(bool)).slice(normal=east, origin=anchor)
+            section = mesh.extract_cells(mesh[label].astype(bool)).slice(
+                normal=normal, origin=anchor
+            )
             plot.add_mesh(section, color=color, line_width=5, lighting=False)
             offset = samples - anchor
-            mask = (np.abs(offset @ east) < 2.8) & (np.linalg.norm(offset, axis=1) < 45)
-            dots = samples[mask] + (1 - offset[mask] @ east)[:, None] * east
+            mask = (np.abs(offset @ normal) < 4.7) & (np.linalg.norm(offset, axis=1) < 65)
+            dots = samples[mask] + (1 - offset[mask] @ normal)[:, None] * normal
             plot.add_mesh(pv.PolyData(dots), color=color, point_size=14, lighting=False)
             plot.add_text(caption, position=(x, 535), font_size=15, color=color)
         plot.add_text(
@@ -1882,14 +1962,14 @@ def basal_section(old, skin, anchor, ocean, slab):
             color="#354657",
         )
         plot.add_mesh(
-            pv.Line(center - 38 * north - 19 * up, center - 28 * north - 19 * up),
+            pv.Line(center - 48 * east - 24 * up, center - 38 * east - 24 * up),
             color="#354657",
             line_width=4,
         )
         plot.add_text("10 km", position=(175, 109), font_size=11, color="#354657")
-        plot.camera_position = [center + 500 * east, center, up]
+        plot.camera_position = [center + 500 * normal, center, up]
         plot.enable_parallel_projection()
-        plot.camera.parallel_scale = 32
+        plot.camera.parallel_scale = 40
         plot.reset_camera_clipping_range()
     plot.screenshot(out / "basal_section.png")
     plot.close()
@@ -1921,11 +2001,15 @@ def join_metrics(mesh, ocean, slab, trench):
     for label, samples, patch in zip(("ocean", "slab"), (ocean, slab), patches):
         projected = samples * (R / np.linalg.norm(samples, axis=1))[:, None]
         local = samples[trench.query(projected)[0] <= 30]
-        result[label] = dict(samples=len(local))
+        lat = np.degrees(np.arcsin(local[:, 2] / np.linalg.norm(local, axis=1)))
+        north = lat > 19
+        result[label] = dict(samples=len(local), northern_samples=int(north.sum()))
         for key, surface in [("label", poly(mesh.points, patch)), ("combined", combined)]:
             _, near = surface.find_closest_cell(local, return_closest_point=True)
             residual = np.linalg.norm(local - near, axis=1)
             result[label][key] = dict(
+                north_p95_km=float(np.percentile(residual[north], 95)),
+                north_maximum_km=float(residual[north].max()),
                 median_km=float(np.median(residual)),
                 p95_km=float(np.percentile(residual, 95)),
                 maximum_km=float(residual.max()),
@@ -1948,8 +2032,8 @@ def compare_slab_base(sample, ll, error, skin, ocean):
     prior = poly(old.points, old.regular_faces[old["SlabLithosphereBottom"].astype(bool)])
     _, old_near = prior.find_closest_cell(sample, return_closest_point=True)
     old_error = np.linalg.norm(old_near - sample, axis=1)
-    # Revisit the eastern overlap at the same PhD profile as the prior run.
-    i = cKDTree(ll).query([119.73374, -11.51209])[1]
+    # Cross the northern overlap where the archived age and slab bases diverge.
+    i = cKDTree(ll).query([91.8, 21.6])[1]
     depth = R - np.linalg.norm(sample, axis=1)
     anchor = sample[i]
     basal_section(old, skin, anchor, ocean, sample)
@@ -1958,8 +2042,8 @@ def compare_slab_base(sample, ll, error, skin, ocean):
     east = np.cross([0.0, 0.0, 1.0], radial)
     east /= np.linalg.norm(east)
     north = np.cross(radial, east)
-    look = 0.9 * east - 0.35 * north + 0.30 * radial
-    center = anchor + radial * 5
+    look = 0.62 * east - north + 0.65 * radial
+    center = anchor + radial * 16
     subset = np.linalg.norm(sample - anchor, axis=1) < 65
     cloud = pv.PolyData(sample)
     cloud["BeforeKm"] = old_error
@@ -1996,15 +2080,17 @@ def compare_slab_base(sample, ll, error, skin, ocean):
                 edge_color=edge,
                 lighting=False,
             )
-        plot.add_text(name, position=(32, 715), font_size=23, color="#122f46")
         plot.add_text(
-            "Eastern trench    /    119.73° E", position=(32, 672), font_size=13, color="#354657"
+            ("Before", "With Indian mask")[col], position=(32, 715), font_size=23, color="#122f46"
         )
-        plot.add_text("Oceanic base", position=(32, 26), font_size=14, color="#99582a")
+        plot.add_text(
+            "Northern margin    /    21.6° N", position=(32, 672), font_size=13, color="#354657"
+        )
+        plot.add_text("Incoming plate", position=(32, 26), font_size=14, color="#99582a")
         plot.add_text("Slab base", position=(318, 26), font_size=14, color="#006c86")
         plot.camera_position = [center + look * 1500, center, radial]
         plot.enable_parallel_projection()
-        plot.camera.parallel_scale = 54
+        plot.camera.parallel_scale = 76
         plot.reset_camera_clipping_range()
     plot.link_views()
     plot.screenshot(out / "base_comparison.png")
@@ -2078,8 +2164,80 @@ def compare_archive(skin, source, corners, profile_count):
     return result
 
 
+def export_surfaces(skin, curves):
+    """Bundle the checked surfaces, curve connectivity and original mask classifications."""
+    from zipfile import ZipFile, ZIP_DEFLATED
+
+    final = skin.copy()
+    faces = final.regular_faces
+    incoming = final["OceanicLAB"].astype(bool)
+    centers = final.points[faces[incoming]].mean(1)
+    coords = np.degrees(
+        np.c_[
+            np.arctan2(centers[:, 1], centers[:, 0]),
+            np.arcsin(centers[:, 2] / np.linalg.norm(centers, axis=1)),
+        ]
+    )
+    for key, name in [("ind", "IndianContinent"), ("aus", "AustralianContinent")]:
+        mask = np.zeros(len(faces), dtype=np.uint8)
+        mask[incoming] = material_masks[key].contains_points(coords)
+        final.cell_data[name] = mask
+    final.save(out / "model1_surfaces.vtp")
+    # Use the same point numbering for both VTK datasets, including subcurves.
+    edges = np.unique(np.sort(np.vstack(list(curves.values())), axis=1), axis=0)
+    wire = pv.PolyData(final.points, lines=np.c_[np.full(len(edges), 2), edges])
+    keys = edges[:, 0] * final.n_points + edges[:, 1]
+    for label, chain_edges in curves.items():
+        a, b = np.sort(chain_edges, axis=1).T
+        wire.cell_data[label] = np.isin(keys, a * final.n_points + b).astype(np.uint8)
+        assert wire[label].sum() == len(chain_edges)
+    wire.save(out / "model1_curves.vtp")
+    files = [
+        "model1_surfaces.vtp",
+        "model1_curves.vtp",
+        "06_curves.npz",
+        "06_surfaces.json",
+        "06_tip.json",
+        "07_archive.json",
+        "join_quality.json",
+        "deep_tip/tip.html",
+    ]
+    if (baseline / "06_interfaces.vtp").exists():
+        files.extend(
+            [
+                "base_comparison.html",
+                "basal_section.png",
+                "base_comparison.png",
+                "base_comparison.json",
+            ]
+        )
+    with ZipFile(out / "sumatra_model1_surfaces.zip", "w", ZIP_DEFLATED) as bundle:
+        for name in files:
+            bundle.write(out / name, name)
+        bundle.writestr(
+            "README.txt",
+            """Sumatra Model 1 | Regional spherical geometry in kilometres
+
+Open model1_surfaces.vtp in PyVista or ParaView. Select LithosphereBottom = 1
+to isolate the continuous base. OceanicLAB and SlabLithosphereBottom identify
+the two patches. IndianContinent and AustralianContinent mark incoming-base
+triangle centres inside the original PhD polygons. They are geographic
+classifications, not independent material volumes.
+
+model1_curves.vtp uses the same point IDs. The ordered curves in 06_curves.npz
+refer to those IDs. The 2.5 km spacing applies to the three deep tip curves.
+06_surfaces.json reports triangle quality and shell checks. See 07_archive.json
+for distances to original samples. Overlapping inputs have different depths,
+so the reconstructed surface cannot pass through every sample.
+
+This is the surface model. Mechanical validation and volume acceptance are separate.
+""",
+        )
+
+
 if "--surfaces-only" in sys.argv:
     compare_archive(skin, source, corners, len(profiles))
+    export_surfaces(skin, curves)
     raise SystemExit(0)
 
 
@@ -2397,27 +2555,32 @@ def horizon_error(skin):
     return errors
 
 
-X, passes = joint_fit(X, T, skin, reference, tri, curves)
-skin.points = X[: len(p)].copy()
-skin.cell_data["scaled_jacobian"] = sj(skin.points, f)
-skin.point_data["DisplacementKm"] = np.linalg.norm(skin.points - ref, axis=1)
-squality = quality(skin)
-err = horizon_error(skin)
-patches = geometric_error(reference, tri, codes, skin.points, f, c)
-cross = intersecting(skin.points, f)
-maximum = float(skin["DisplacementKm"].max())
-report(
-    "07_joint",
-    history=passes,
-    horizons_km=err,
-    patches_km=patches,
-    maximum_km=maximum,
-    intersections=len(cross),
-    surface=squality,
-)
-if len(cross) or squality["failed"] or max(maximum, *err.values(), *patches.values()) > 1:
-    raise RuntimeError("Joint fit exceeded surface tolerances")
-skin.save(out / "07_interfaces.vtp")
+# Fixed-interface review keeps the validated 2.5 km curves unchanged.
+review_volume = "--review-volume" in sys.argv
+if review_volume:
+    np.testing.assert_array_equal(X[: len(p)], skin.points)
+else:
+    X, passes = joint_fit(X, T, skin, reference, tri, curves)
+    skin.points = X[: len(p)].copy()
+    skin.cell_data["scaled_jacobian"] = sj(skin.points, f)
+    skin.point_data["DisplacementKm"] = np.linalg.norm(skin.points - ref, axis=1)
+    squality = quality(skin)
+    err = horizon_error(skin)
+    patches = geometric_error(reference, tri, codes, skin.points, f, c)
+    cross = intersecting(skin.points, f)
+    maximum = float(skin["DisplacementKm"].max())
+    report(
+        "07_joint",
+        history=passes,
+        horizons_km=err,
+        patches_km=patches,
+        maximum_km=maximum,
+        intersections=len(cross),
+        surface=squality,
+    )
+    if len(cross) or squality["failed"] or max(maximum, *err.values(), *patches.values()) > 1:
+        raise RuntimeError("Joint fit exceeded surface tolerances")
+    skin.save(out / "07_interfaces.vtp")
 
 
 # %% Export the refined parent surfaces first. NodeId refers to the UW3 mesh.
@@ -2490,6 +2653,8 @@ save_plate_surfaces(skin)
 
 
 archive = compare_archive(skin, source, corners, len(profiles))
+if review_volume:
+    export_surfaces(skin, curves)
 
 # %% 9. Verify the entire material complex and locate limiting dihedral angles.
 from underworld3.utilities.tetrahedral_smoothing import _signed_quality
@@ -2590,6 +2755,8 @@ def validate_volume():
 
 
 volume, centers = validate_volume()
+if review_volume:
+    volume.save(out / "review_volume.vtu")
 
 
 # %% Compare actual cuts through the northern tip, central Sumatra and Java.
@@ -2653,6 +2820,9 @@ report(
     labels=len(sizes),
     accepted=False,
 )
+if review_volume:
+    print("Review mesh only. See 10_acceptance.json before mechanical use.")
+    raise SystemExit(0)
 adaptive.require_quality(skin["scaled_jacobian"], volume["scaled_jacobian"])
 if max_error > 1:
     raise RuntimeError("Rejected mesh. Check archived horizon discrepancies in 07_archive.json")
