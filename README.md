@@ -6,9 +6,6 @@ into the mantle and resolve how it interacts with neighbouring plates.
 
 ## Plate geometry
 
-The [Indo-Australian plate model](todo_indo_aus.md) will bring together these
-parts of the mesh.
-
 | Component | What the mesh needs to capture |
 | --- | --- |
 | Oceanic lithosphere | Distinguish the oceanic crust from the lithospheric mantle beneath it. |
@@ -74,5 +71,3 @@ python meshing_scripts/embed_sumatra_slab2.py
 
 The surface script defaults to a global shell. Set `global_shell = False`
 for a regional mesh. Open `quality.vtu` to inspect the result.
-
-See the [Sumatra checklist](todo_sumatra.md) for validation results and open questions.
