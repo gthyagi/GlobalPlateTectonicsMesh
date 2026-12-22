@@ -395,14 +395,18 @@ def export_model(grid, curves, features, path):
     assert np.all(model.celltypes[n:] == pv.CellType.LINE)
     for name, values in grid.cell_data.items():
         # A line has no tetrahedral quality or partition rank.
-        fill = np.nan if name == "scaled_jacobian" else -1
-        model.cell_data[name] = np.r_[values, np.full(curves.n_cells, fill)]
+        fill = np.nan if values.dtype.kind == "f" else (-1 if name == "Rank" else 0)
+        model.cell_data[name] = np.r_[values, np.full(curves.n_cells, fill, dtype=values.dtype)]
+    for name, values in grid.point_data.items():
+        model.point_data[name] = values
+    model.GetPointData().SetActiveScalars(None)
     for name, values in curves.cell_data.items():
         fill = np.nan if name == "Length_km" else 0
         model.cell_data[name] = np.r_[np.full(n, fill, dtype=values.dtype), values]
     model.cell_data["PlateBoundaries"] = (model.celltypes == pv.CellType.LINE).astype(np.uint8)
     model.cell_data["BoundaryClass"] = model["PlateBoundaries"] + model["SundaTrench"]
-    model.set_active_scalars("BoundaryClass", preference="cell")
+    active = "MaterialID" if "MaterialID" in grid.cell_data else "BoundaryClass"
+    model.set_active_scalars(active, preference="cell")
 
     # Avoid allocating a fixed-width NumPy string for each of the millions of tetrahedra.
     lookup = {item["id"]: name for name, item in features.items()}

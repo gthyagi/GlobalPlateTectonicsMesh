@@ -288,7 +288,7 @@ interfaces = {
 }
 
 
-def write_mesh(path, pts, t, mat, faces, labels):
+def write_mesh(path, pts, t, mat, faces, labels, *, walls=None):
     m, mesh = gmsh.model, gmsh.model.mesh
     gmsh.initialize([], readConfigFiles=False)
     try:
@@ -296,15 +296,20 @@ def write_mesh(path, pts, t, mat, faces, labels):
         gmsh.open(str(source / "mesh.msh"))
         tags, coords, _ = mesh.getNodes()
         dist, index = cKDTree(pts).query(coords.reshape(-1, 3))
-        assert dist.max() == 0 and len(np.unique(index)) == len(pts)
+        if walls is None:
+            assert dist.max() == 0 and len(np.unique(index)) == len(pts)
         lookup = np.full(int(tags.max()) + 1, -1)
-        lookup[tags] = index
+        lookup[tags[dist == 0]] = index[dist == 0]
         exterior = {}
         groups = []
         for dim in (1, 2):
             for _, tag in m.getEntities(dim):
-                nodes = mesh.getElementsByType(dim, tag)[1]
-                exterior[dim, tag] = lookup[nodes]
+                if dim == 2 and walls is not None:
+                    exterior[dim, tag] = walls[tag].ravel()
+                else:
+                    nodes = mesh.getElementsByType(dim, tag)[1]
+                    exterior[dim, tag] = lookup[nodes]
+                    assert np.all(exterior[dim, tag] >= 0)
             for _, tag in m.getPhysicalGroups(dim):
                 groups.append(
                     (dim, tag, m.getPhysicalName(dim, tag), m.getEntitiesForPhysicalGroup(dim, tag))
@@ -544,7 +549,7 @@ def assess(g, mat, f, faces, labels, top, report):
     return interface
 
 
-def export(g, mat, f, interface, folder):
+def export(g, mat, f, interface, folder, *, traces=None):
     t = g.cells_dict[10]
     age = np.full(len(t), np.nan, dtype=np.float32)
     age[mat == 2] = f["age"][t[mat == 2]].mean(1)
@@ -567,6 +572,10 @@ def export(g, mat, f, interface, folder):
     g.save(folder / "volume.vtu")
     interface.set_active_scalars("InterfaceID")
     interface.save(folder / "interfaces.vtp")
+    if traces is not None:
+        curves, features = traces
+        boundaries.export_model(g, curves, features, folder / "model1.vtu")
+        return
     model = pv.read(source / "model1.vtu")
     np.testing.assert_array_equal(model.points, g.points)
     np.testing.assert_array_equal(model.cells_dict[10], t)
@@ -669,7 +678,7 @@ def show(g, curves, folder):
             line_width=0.5,
             edge_opacity=0.38,
         )
-        # Compare the stepped mesh interfaces to the target horizons along this section.
+        # Compare the actual mesh interfaces to the target horizons along this section.
         trace = skin.slice(normal=normal, origin=(0, 0, 0))
         x = arc(trace.points) - zero
         near = (np.abs(x) < 800) & (np.linalg.norm(trace.points, axis=1) > 1 - 11 / R)
@@ -707,7 +716,7 @@ def show(g, curves, folder):
     plot.show(screenshot=folder / "view.png")
     plot = pv.Plotter(off_screen=True, window_size=(1400, 1000))
     plot.set_background(background)
-    half = g.clip(normal=north, origin=(0, 0, 0), invert=False, crinkle=True)
+    half = g.clip(normal=north, origin=(0, 0, 0), invert=False, crinkle=False)
     plot.add_mesh(half.extract_surface(algorithm="dataset_surface"), **style)
     plot.add_mesh(
         curves.clip(normal=north, origin=(0, 0, 0), invert=False), color=ink, line_width=4
@@ -722,7 +731,7 @@ def show(g, curves, folder):
 
 
 # %% Verify the mixed VTU independently, then publish alongside the input mesh.
-def publish(folder, report):
+def verify_export(folder, report):
     assert report["uw3_verified"]
     model = pv.read(folder / "model1.vtu")
     g = pv.read(folder / "volume.vtu")
@@ -743,6 +752,10 @@ def publish(folder, report):
     names = model.GetCellData().GetAbstractArray("FeatureName")
     ids = model["FeatureID"]
     assert all(report["features"][names.GetValue(i)]["id"] == ids[i] for i in np.flatnonzero(lines))
+
+
+def publish(folder, report):
+    verify_export(folder, report)
     report["parent_mesh"] = str(source / "mesh.msh")
     report["age_grid"] = str(age_file)
     report["forearc_grid"] = str(slab_file)
