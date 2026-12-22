@@ -4,6 +4,7 @@
 # PYVISTA_OFF_SCREEN=true OMP_NUM_THREADS=1 ./output/gmsh5/uw3-gmsh5 meshing_scripts/sumatra_model1_boundaries.py
 # Boundary curves are constraints on the upper surface. They have no slip law or thickness.
 # Use load_model() to reopen the saved mesh with all junction labels in UW3.
+# In model1.vtu, colour by BoundaryClass (0 volume, 1 other boundaries, 2 Sunda trench).
 
 # %% Model 1 and regional plate data
 import json
@@ -379,6 +380,41 @@ def traces(x, lines, report):
     return result
 
 
+# %% Keep a tetrahedra-only export and a combined file for picking lines in ParaView.
+def export_model(grid, curves, features, path):
+    from vtkmodules.vtkCommonCore import vtkStringArray
+
+    # Reuse the volume vertex IDs so each line lies on its original mesh edge.
+    distance, ids = cKDTree(grid.points).query(curves.points)
+    assert distance.max() * R < 1e-7 and len(np.unique(ids)) == curves.n_points
+    pairs = ids[curves.lines.reshape(-1, 3)[:, 1:]]
+    cells = {pv.CellType.TETRA: grid.cells_dict[pv.CellType.TETRA], pv.CellType.LINE: pairs}
+    model = pv.UnstructuredGrid(cells, grid.points)
+    n = grid.n_cells
+    assert np.all(model.celltypes[:n] == pv.CellType.TETRA)
+    assert np.all(model.celltypes[n:] == pv.CellType.LINE)
+    for name, values in grid.cell_data.items():
+        # A line has no tetrahedral quality or partition rank.
+        fill = np.nan if name == "scaled_jacobian" else -1
+        model.cell_data[name] = np.r_[values, np.full(curves.n_cells, fill)]
+    for name, values in curves.cell_data.items():
+        fill = np.nan if name == "Length_km" else 0
+        model.cell_data[name] = np.r_[np.full(n, fill, dtype=values.dtype), values]
+    model.cell_data["PlateBoundaries"] = (model.celltypes == pv.CellType.LINE).astype(np.uint8)
+    model.cell_data["BoundaryClass"] = model["PlateBoundaries"] + model["SundaTrench"]
+    model.set_active_scalars("BoundaryClass", preference="cell")
+
+    # Avoid allocating a fixed-width NumPy string for each of the millions of tetrahedra.
+    lookup = {item["id"]: name for name, item in features.items()}
+    names = vtkStringArray()
+    names.SetName("FeatureName")
+    names.SetNumberOfValues(model.n_cells)
+    for i, feature in enumerate(curves["FeatureID"], start=n):
+        names.SetValue(i, lookup[feature])
+    model.GetCellData().AddArray(names)
+    model.save(path)
+
+
 def validate(path, t, x, lines, info, report):
     def check(dm, xyz, top):
         verify_curves(dm, xyz, top, x, lines, info, report)
@@ -409,6 +445,7 @@ def validate(path, t, x, lines, info, report):
         for k, item in info.items()
     }
     (output / "quality.json").write_text(json.dumps(report, indent=2) + "\n")
+    export_model(grid, curves, report["features"], output / "model1.vtu")
     return top, walls, curves
 
 
