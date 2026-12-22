@@ -39,8 +39,11 @@ GEBCO, seafloor age and smoothed plate bases use bilinear interpolation.
 Slab2 and CRUST1.0 use spherical triangulations. The [benchmark](meshing_scripts/benchmark_sumatra_interpolation.py)
 compares both raster methods on the same terrain mesh.
 
-The Sumatra tests embed Slab2 as a surface or a weak zone. In the separate
-[Model 1 crust workflow](meshing_scripts/sumatra_model1_crust.py), the archived
-1° CRUST1.0 profiles define sediment and crystalline crust fractions in the
-HWR-2 tetrahedra. The Moho can cross a cell. Rheology and plate motion remain
-future work.
+The [surface-first Model 1 build](meshing_scripts/sumatra_model1_surface_first.py)
+uses the labelled surfaces and crust profiles in `output/gmsh5/hybrid_build/`
+as a starting point. It fits the slab to the archived paired samples, blends
+the Moho and lithospheric base across the trench, and closes eight material
+shells before Gmsh 5 fills them. The new mesh and PyVista comparisons are in
+`output/gmsh5/model1_surface_first/model1_full/`. Check `comparison.png` for
+surface smoothness and `errors.png` for departures from the source geometry.
+The largest discrepancies occur near the regional edges and in the slab Moho.

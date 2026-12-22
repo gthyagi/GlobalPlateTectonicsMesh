@@ -551,6 +551,19 @@ def export(folder, g, y, cells, mat, keep, faces, labels, slab_mat, slab_cells, 
         model.cell_data[name] = np.r_[
             g[name][: len(keep)][keep], np.full(len(slab_mat), np.nan, np.float32)
         ]
+    fraction = np.zeros(len(slab_mat), np.float32)
+    fraction[slab_mat == 8] = cv.crust.positive_fraction(
+        (fields[:, 4] - fields[:, 0])[slab_cells[slab_mat == 8]]
+    )
+    model.cell_data["SedimentFraction"] = np.r_[g["SedimentFraction"][: len(keep)][keep], fraction]
+    model.cell_data["CrystallineFraction"] = (
+        np.isin(mat, [6, 7, 8]).astype(np.float32) - model["SedimentFraction"]
+    )
+    export_labels(folder, model, mat, y, faces, labels, report)
+
+
+def export_labels(folder, model, mat, y, faces, labels, report):
+    """Attach the same material, line and shared-face labels to either build."""
     for k, name in materials.items():
         model.cell_data[name] = (mat == k).astype(np.uint8)
     for name, ids in {
@@ -561,14 +574,6 @@ def export(folder, g, y, cells, mat, keep, faces, labels, slab_mat, slab_cells, 
         "SubductingPlate": [2, 4, 6, 8, 9],
     }.items():
         model.cell_data[name] = np.isin(mat, ids).astype(np.uint8)
-    fraction = np.zeros(len(slab_mat), np.float32)
-    fraction[slab_mat == 8] = cv.crust.positive_fraction(
-        (fields[:, 4] - fields[:, 0])[slab_cells[slab_mat == 8]]
-    )
-    model.cell_data["SedimentFraction"] = np.r_[g["SedimentFraction"][: len(keep)][keep], fraction]
-    model.cell_data["CrystallineFraction"] = (
-        np.isin(mat, [6, 7, 8]).astype(np.float32) - model["SedimentFraction"]
-    )
     curves = pv.read(b.b.output / "boundaries.vtp")
     features = json.loads((b.b.output / "quality.json").read_text())["features"]
     b.b.export_model(model, curves, features, folder / "model1.vtu")
