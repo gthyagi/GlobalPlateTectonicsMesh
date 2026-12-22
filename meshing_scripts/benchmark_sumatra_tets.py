@@ -59,9 +59,14 @@ opt = gmsh.option.setNumber
 
 # %% RegionalSphericalBox geometry in the same point, arc and wall order as UW3.
 # Use Gmsh directly to set Algorithm3D and run optimisers before the UW3 import.
-def start_shell(bounds=(96, 102, -2, 2), *, depth_km=R - 3480):
+def start_shell(bounds=(96, 102, -2, 2), *, depth_km=R - 3480, corners=None):
+    """Use UW3's geographic edges for an explicit SW, SE, NE, NW footprint."""
     if not 0 < depth_km < R:
         raise ValueError("Shell depth must lie between zero and the Earth radius in km.")
+    if corners is not None:
+        from underworld3.meshing.geographic import _geographic_edge_controls, _regional_corners
+
+        corners = _regional_corners(*corners)
     gmsh.initialize([], readConfigFiles=False)
     opt("General.NumThreads", 1)
     opt("General.Verbosity", 5)
@@ -71,14 +76,23 @@ def start_shell(bounds=(96, 102, -2, 2), *, depth_km=R - 3480):
     geo = m.geo
     geo.addPoint(0, 0, 0, tag=1)
     west, east, south, north = bounds
-    directions = points(
-        np.array([east, west, west, east]), np.array([north, north, south, south]), np.zeros(4)
-    )
+    if corners is None:
+        directions = points(
+            np.array([east, west, west, east]), np.array([north, north, south, south]), np.zeros(4)
+        )
+    else:
+        directions = points(*corners.T, np.zeros(4))
     for i, r in enumerate([1, (R - depth_km) / R]):
         for j, v in enumerate(r * directions):
             geo.addPoint(*v, tag=2 + 4 * i + j)
+    for i, r in enumerate([1, (R - depth_km) / R]):
         for j, (a, b) in enumerate([(1, 0), (0, 3), (3, 2), (2, 1)]):
-            geo.addCircleArc(2 + 4 * i + a, 1, 2 + 4 * i + b, tag=1 + 4 * i + j)
+            first, last, tag = 2 + 4 * i + a, 2 + 4 * i + b, 1 + 4 * i + j
+            if corners is None:
+                geo.addCircleArc(first, 1, last, tag=tag)
+            else:
+                controls = _geographic_edge_controls(corners[a], corners[b])
+                geo.addBezier([first, *[geo.addPoint(*v) for v in r * controls], last], tag=tag)
         geo.addCurveLoop(list(range(1 + 4 * i, 5 + 4 * i)), tag=i + 1)
         geo.addSurfaceFilling([i + 1], tag=i + 1, sphereCenterTag=1)
     return directions
