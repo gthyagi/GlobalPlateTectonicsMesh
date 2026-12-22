@@ -87,6 +87,9 @@ def optimise(x, t, skin):
     d, ids = cKDTree(x).query(skin.points)
     assert not d.any()
     walls = {1: ids[skin.regular_faces]}
+    # Try UW3 connectivity changes before smoothing fully constrained tetrahedra.
+    # The patch keeps the mantle shell fixed, including all shared plate faces.
+    x, t = b.improve(x, t)
     # Consume only unresolved low-quality cavities and test the new mesh after each change.
     q = cv.quality(pv.UnstructuredGrid({10: t}, x))
     while q.min() <= 0.2:
@@ -96,6 +99,12 @@ def optimise(x, t, skin):
         x, t = new_x, new_t
         q = cv.quality(pv.UnstructuredGrid({10: t}, x))
     x = b.optimise(x, t, walls, {})
+    exterior = pv.UnstructuredGrid({10: t}, x).extract_surface(algorithm="dataset_surface")
+    actual = exterior["vtkOriginalPointIds"][exterior.regular_faces]
+    np.testing.assert_array_equal(
+        np.sort(face_keys(actual, len(x))), np.sort(face_keys(walls[1], len(x)))
+    )
+    np.testing.assert_array_equal(x[ids], skin.points)
     return x, t
 
 
@@ -216,8 +225,21 @@ def classify(x, t, fields):
     depth, length, edge, _, _ = fields.T
     signed = np.minimum.reduce([depth, length - depth, edge])
     score = signed[t].mean(1) / np.maximum(2, np.ptp(signed[t], axis=1))
-    slab = partition(x, t, score, 0.22)
-    return close_crust(x, t, layers(x, t, fields, slab))
+    # Increase the penalty on exposed faces only if the initial cut creates
+    # tunnels or pinched contacts. Keep the source fields and mesh fixed.
+    for weight in (0.22, 0.35, 0.55):
+        slab = partition(x, t, score, weight)
+        for region in (slab, ~slab):
+            skin = pv.UnstructuredGrid({10: t[region]}, x).extract_surface(
+                algorithm="dataset_surface"
+            )
+            if skin.n_open_edges or skin.n_points - skin.n_cells // 2 != 2:
+                break
+            topology(skin)
+        else:
+            print("Slab partition weight", weight)
+            return close_crust(x, t, layers(x, t, fields, slab))
+    raise ValueError("No slab partition produced closed genus-zero slab and mantle surfaces")
 
 
 def close_crust(x, t, m):
