@@ -329,8 +329,12 @@ def boundary(x, surfaces, k):
 
 def fill(x, surfaces, k, path):
     ids, faces = boundary(x, surfaces, k)
-    points = x[ids]
-    print("Filling", k, len(ids), len(faces))
+    fill_closed(x[ids], faces, k, path)
+
+
+def fill_closed(points, faces, k, path, refinement=None):
+    """Fill an oriented triangular shell, optionally grading toward interior samples."""
+    print("Filling", k, len(points), len(faces))
     gmsh.initialize([], readConfigFiles=False)
     try:
         opt("General.NumThreads", 1)
@@ -356,6 +360,9 @@ def fill(x, surfaces, k, path):
             take.extend(group[j])
         geo.setMaxTag(0, 10000)
         centres, sizes = points[take], h[take]
+        if refinement is not None:
+            centres = np.vstack((centres, refinement[0]))
+            sizes = np.r_[sizes, refinement[1]]
         terrain.shell._set_size_field(geo, centres, sizes / R, 120 / R, 0.32)
         opt("Mesh.Algorithm3D", 1)
         opt("Mesh.Optimize", 0)

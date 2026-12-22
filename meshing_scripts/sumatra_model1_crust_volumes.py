@@ -212,7 +212,9 @@ def load_model():
     return hwr.bases.b.load_model(output / "mesh.msh")
 
 
-def verify(path, y, t, m, faces, codes):
+def verify(
+    path, y, t, m, faces, codes, *, extra_regions=None, extra_contacts=None, aggregate_contacts=None
+):
     from underworld3.utilities.place_surface import _tet_vertices
     from underworld3.utilities._plex_topology import closure_points
 
@@ -236,6 +238,7 @@ def verify(path, y, t, m, faces, codes):
         3: "UpperPlateLithosphericMantle",
         4: "IncomingContinental",
         **names,
+        **(extra_regions or {}),
     }.items():
         mask = model.cells_labelled(name)
         print(name, mask.sum(), flush=True)
@@ -244,14 +247,15 @@ def verify(path, y, t, m, faces, codes):
             np.testing.assert_array_equal(
                 model.cells_labelled(p.materials[k]), mask | model.cells_labelled(names[k + 4])
             )
-    for tag, name in mohos.items():
+    aggregate_contacts = aggregate_contacts or {}
+    for tag, name in {**mohos, **(extra_contacts or {})}.items():
         a = dm.getStratumIS(name, tag).getIndices().copy()
         lo, hi = dm.getDepthStratum(2)
         a = a[(a >= lo) & (a < hi)]
         assert all(dm.getSupportSize(i) == 2 for i in a)
         check(
             ix[closure_points(dm, a, 0) - dm.getDepthStratum(0)[0]].reshape(-1, 3),
-            faces[codes == tag],
+            faces[np.isin(codes, aggregate_contacts.get(tag, [tag]))],
         )
     _, top, curves, lines, *_ = hwr.bases.original()
     np.testing.assert_array_equal(top.points, y[: top.n_points])
