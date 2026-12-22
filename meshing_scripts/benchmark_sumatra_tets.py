@@ -84,7 +84,7 @@ def start_shell(bounds=(96, 102, -2, 2), *, depth_km=R - 3480):
     return directions
 
 
-def close_shell():
+def close_shell(*, cavities=()):
     geo = m.geo
     for j, v in enumerate([2, 3, 5, 4]):
         geo.addLine(v, v + 4, tag=9 + j)
@@ -94,7 +94,7 @@ def close_shell():
         geo.addCurveLoop(loop, tag=k)
         geo.addSurfaceFilling([k], tag=k)
     geo.addSurfaceLoop([2, 4, 6, 3, 1, 5], tag=1)
-    geo.addVolume([1], tag=1)
+    geo.addVolume([1, *cavities], tag=1)
     geo.synchronize()
     for tag, (face, name) in enumerate(
         [(2, "Lower"), (1, "Upper"), (3, "South"), (4, "North"), (6, "West"), (5, "East")], 1
