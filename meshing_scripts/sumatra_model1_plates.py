@@ -30,7 +30,8 @@ R, archive = terrain.R, terrain.archive
 source = boundaries.output
 output = source.parent / "model1_plates"
 materials = {1: "Mantle", 2: "OceanicLithosphere", 3: "UpperPlate", 4: "IncomingContinental"}
-age_file = archive / "age_data_73_143_-35_35.nc"
+age_file = terrain.sampling.age_file
+ocean_age = terrain.sampling.ocean_age
 slab_file = archive / "sum_slab2_dep_87_135_-16_30_top90.nc"
 
 
@@ -48,18 +49,6 @@ def continental(ll):
         sel = np.all((ll >= polygon.vertices.min(0)) & (ll <= polygon.vertices.max(0)), axis=1)
         inside[sel] |= polygon.contains_points(ll[sel])
     return inside
-
-
-def ocean_age(ll):
-    with h5py.File(age_file) as f:
-        x, y, z = f["lon"][:], f["lat"][:], f["z"][:] / 100.0
-    origin = np.array([x[0], y[0]], dtype=float)
-    step = np.array([x[-1], y[-1]]) - origin
-    step /= [len(x) - 1, len(y) - 1]
-    terrain.sampling.fill_missing(z, origin, step)
-    age = terrain.sampling.raster(z, (ll - origin) / step)
-    assert np.isfinite(age).all() and age.min() >= 0
-    return age
 
 
 # %% The upper plate tapers down to the archived shallow Slab2 surface in the forearc.

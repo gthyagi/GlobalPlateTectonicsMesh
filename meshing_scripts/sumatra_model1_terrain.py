@@ -9,72 +9,28 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 import gmsh
-import h5py
 import numpy as np
 import pyvista as pv
 import underworld3 as uw
-from scipy.ndimage import gaussian_filter
 from scipy.spatial import cKDTree
 from underworld3.meshing._sphere_surface import _flip_creased_sphere_edges
 
 try:
     import benchmark_sumatra_tets as shell
-    import sumatra_stripy as sampling
+    import sumatra_sampling as sampling
 except ModuleNotFoundError:
-    from meshing_scripts import benchmark_sumatra_tets as shell, sumatra_stripy as sampling
+    from meshing_scripts import benchmark_sumatra_tets as shell, sumatra_sampling as sampling
 
 if not gmsh.__version__.startswith("5.") or uw.mpi.size != 1 or not __debug__:
     raise RuntimeError("Use Gmsh 5 on a single MPI rank with assertions enabled.")
 
-archive = Path.home() / "phd_tg/phd_b2023/model_shapes_3d/model_83_120_-18_25_rot/qgis_files"
-source = Path("data/PlateTectonicsTools/GEBCO_2026/GEBCO_2026.nc")
-output = shell.OUT.parent / "model1_terrain"
-perimeter = np.loadtxt(archive / "rotated_box_coords.txt", delimiter=",").reshape(4, -1, 2)
+archive, source = sampling.archive, sampling.source
+perimeter = sampling.perimeter()
 corners = perimeter[:, 0]
+Terrain, geographic = sampling.Terrain, sampling.geographic
+output = shell.OUT.parent / "model1_terrain"
 R, depth = shell.R, 1000
 m, mesh, opt = gmsh.model, gmsh.model.mesh, gmsh.option.setNumber
-
-
-def geographic(xyz):
-    x, y, z = xyz.T
-    return np.degrees(np.column_stack((np.arctan2(y, x), np.arctan2(z, np.hypot(x, y)))))
-
-
-# %% Read only Model 1 and a one-degree buffer. Retain pixel-centre registration.
-class Terrain:
-    def __init__(self):
-        with h5py.File(source) as f:
-            x, y = f["lon"][:], f["lat"][:]
-            self.step = np.array([x[1] - x[0], y[1] - y[0]])
-            np.testing.assert_allclose(self.step, 1 / 240)
-            assert f["elevation"].attrs["units"] == b"m"
-            start = np.floor(corners.min(0) - 1)
-            stop = np.ceil(corners.max(0) + 1)
-            l, r = np.searchsorted(x, [start[0], stop[0]])
-            b, t = np.searchsorted(y, [start[1], stop[1]])
-            self.origin = np.array([x[l], y[b]])
-            self.z = f["elevation"][b:t, l:r]
-        assert self.z.min() > -12000 and self.z.max() < 9000
-
-    def sample(self, ll):
-        return sampling.raster(self.z, (ll - self.origin) / self.step)
-
-    def heights(self, ll, h):
-        # Average the native pixels, then filter at a scale set by the local edge length.
-        rows, cols = self.z.shape
-        base = self.z.reshape(rows // 3, 3, cols // 3, 3).mean(axis=(1, 3), dtype=np.float32)
-        xy = ((ll - self.origin) / self.step - 1) / 3
-        levels = np.array([0, 1, 2, 4, 8])
-        samples = []
-        for sigma in levels:
-            layer = gaussian_filter(base, sigma) if sigma else base
-            samples.append(sampling.raster(layer, xy))
-        s = np.clip(0.35 * h / (111.195 * 3 * self.step[0]), 0, levels[-1])
-        k = np.searchsorted(levels, s, side="left").clip(1)
-        w = (s - levels[k - 1]) / (levels[k] - levels[k - 1])
-        i = np.arange(len(s))
-        samples = np.asarray(samples)
-        return (1 - w) * samples[k - 1, i] + w * samples[k, i]
 
 
 # %% Grade the mesh toward the trench and areas with steep relief.
