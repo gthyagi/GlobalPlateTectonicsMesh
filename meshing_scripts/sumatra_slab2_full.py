@@ -31,6 +31,7 @@ except ModuleNotFoundError as exc:
 shell, R = planar.shell, planar.R
 m, mesh, occ = gmsh.model, gmsh.model.mesh, gmsh.model.occ
 bounds = (87, 138, -16, 31)
+depth_km = 1000
 output = shell.OUT.parent / "slab2_full"
 source = Path(
     "data/PlateTectonicsTools/Slab2_AComprehe/Slab2Distribute_Mar2018/Slab2_TXT/sum_slab2_dep_02.23.18.xyz"
@@ -156,7 +157,9 @@ def build(P):
 
 # %% Embed one open face. Constrain spacing on the entire winding tip.
 def setup():
-    shell.start_shell(bounds)
+    if d.max() >= depth_km:
+        raise ValueError("The shell must extend below the deepest Slab2 sample.")
+    shell.start_shell(bounds, depth_km=depth_km)
     shell.close_shell()
     face, edges, L = build(fit())
     tip = edges[2]
@@ -290,6 +293,7 @@ def generate(path):
         report = dict(
             gmsh=gmsh.__version__,
             bounds_deg=bounds,
+            depth_km=depth_km,
             patch_faces=len(mesh.getElementsByType(2, face)[0]),
             tip_edges=len(mesh.getElementsByType(1, tip)[0]),
         )
@@ -373,6 +377,10 @@ def validate(path, report):
     print("Reading the labelled Gmsh file through UW3", flush=True)
     model, grid, sheet, nodes = planar.read_interface(path, report)
     assert grid.n_cells == report["optimized"]["count"]
+    radii = R * np.linalg.norm(grid.points, axis=1)
+    inner, outer = float(radii.min()), float(radii.max())
+    np.testing.assert_allclose([inner, outer], [R - depth_km, R], rtol=0, atol=1e-6)
+    report.update(inner_radius_km=inner, outer_radius_km=outer)
     np.testing.assert_allclose(
         report["volume"]["minimum"], report["optimized"]["minimum"], atol=1e-10
     )
@@ -461,14 +469,15 @@ def show(grid, sheet, tip):
     plot.add_mesh(tip, color=blue, line_width=8, lighting=False)
     camera(up, up, north, 2900)
     for col, lon, lat, depth, heading in [
-        (1, 99, 0, 420, "Equator   /   West to east"),
-        (2, 115, -8, 800, "115° E   /   South to north"),
+        (1, 99, 0, 420, "Equator   /   West to east, upper 420 km"),
+        (2, 115, -8, depth_km, f"115° E   /   South to north, full {depth_km:,} km"),
     ]:
         up, east, north = frame(lon, lat)
         eye = -north if col == 1 else east
         focus = up * (1 - depth / (2 * R))
         section = grid.slice(normal=eye, origin=focus)
-        section = section.clip(normal=up, origin=(1 - depth / R) * up, invert=False)
+        if depth < depth_km:
+            section = section.clip(normal=up, origin=(1 - depth / R) * up, invert=False)
         trace = sheet.slice(normal=eye, origin=focus)
         end = tip.slice(normal=eye, origin=focus)
         plot.subplot(0)
@@ -497,9 +506,13 @@ def show(grid, sheet, tip):
             show_scalar_bar=col == 2,
             scalar_bar_args=bar("Tetrahedron scaled Jacobian", 0.11),
         )
-        plot.add_mesh(trace, color=orange, line_width=8, lighting=False)
-        plot.add_mesh(end, color=blue, point_size=18, render_points_as_spheres=True, lighting=False)
-        camera(eye, focus + up * depth * 0.045 / R, up, 0.79 * depth)
+        # Offset only the display actors along the view axis to avoid coplanar flicker.
+        line = plot.add_mesh(trace, color=orange, line_width=8, lighting=False)
+        marker = plot.add_mesh(
+            end, color=blue, point_size=18, render_points_as_spheres=True, lighting=False
+        )
+        line.position = marker.position = 0.02 * eye / R
+        camera(eye, focus + up * depth * 0.045 / R, up, (0.79 if col == 1 else 0.87) * depth)
     plot.show(screenshot=output / "view.png", auto_close=False)
     plot.trame.export_html(output / "view.html")
     plot.close()

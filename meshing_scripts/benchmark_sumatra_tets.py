@@ -59,7 +59,9 @@ opt = gmsh.option.setNumber
 
 # %% RegionalSphericalBox geometry in the same point, arc and wall order as UW3.
 # Use Gmsh directly to set Algorithm3D and run optimisers before the UW3 import.
-def start_shell(bounds=(96, 102, -2, 2)):
+def start_shell(bounds=(96, 102, -2, 2), *, depth_km=R - 3480):
+    if not 0 < depth_km < R:
+        raise ValueError("Shell depth must lie between zero and the Earth radius in km.")
     gmsh.initialize([], readConfigFiles=False)
     opt("General.NumThreads", 1)
     opt("General.Verbosity", 5)
@@ -72,7 +74,7 @@ def start_shell(bounds=(96, 102, -2, 2)):
     directions = points(
         np.array([east, west, west, east]), np.array([north, north, south, south]), np.zeros(4)
     )
-    for i, r in enumerate([1, 3480 / R]):
+    for i, r in enumerate([1, (R - depth_km) / R]):
         for j, v in enumerate(r * directions):
             geo.addPoint(*v, tag=2 + 4 * i + j)
         for j, (a, b) in enumerate([(1, 0), (0, 3), (3, 2), (2, 1)]):
