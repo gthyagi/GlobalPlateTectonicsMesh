@@ -34,6 +34,11 @@ Its physical width can stay fixed as the mesh resolution changes.
 
 ## Current scope
 
+Model 1 uses [stripy](meshing_scripts/sumatra_stripy.py) for spatial
+interpolation. GEBCO and seafloor age use linear triangles within each grid
+cell. Slab2 and CRUST1.0 use spherical triangulations. Missing ages use the
+nearest valid observation.
+
 The Sumatra tests embed Slab2 as a surface or a weak zone. In the separate
 [Model 1 crust workflow](meshing_scripts/sumatra_model1_crust.py), the archived
 1° CRUST1.0 profiles define sediment and crystalline crust fractions in the

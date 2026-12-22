@@ -108,28 +108,53 @@ def slab_fields(x):
     columns = pv.read(foot)
     ocean = np.unique(columns.regular_faces[columns.cell_data["PlateID"] == 2])
     # Carry the closest incoming column down the slab, including sediment cover.
-    tree = cKDTree(columns.points[ocean] / np.linalg.norm(columns.points[ocean], axis=1)[:, None])
-    ix = ocean[tree.query(a / np.linalg.norm(a, axis=1)[:, None])[1]]
-    thick = columns["SolidColumn_km"][ix]
-    sediment = columns["Sediment_km"][ix]
-    samples = np.vstack([a + s * (z - a) for s in np.linspace(0, 1, 16)])
-    tree = cKDTree(samples)
-    values = []
-    for part in np.array_split(x * R, len(x) // 30000 + 1):
+    sites = terrain.sampling.Sphere(terrain.geographic(columns.points[ocean]))
+    ix = ocean[sites.nearest(terrain.geographic(a))]
+    profiles = np.c_[a, z, columns["SolidColumn_km"][ix], columns["Sediment_km"][ix]]
+
+    # Locate the closest depth layer in 3D before interpolating on the sphere.
+    # Keep the original lateral support and 45 km search radius.
+    fractions = np.linspace(0, 1, 16)
+    layers = np.array([a + s * (z - a) for s in fractions])
+    tree = cKDTree(layers.reshape(-1, 3))
+    values = np.zeros((len(x), 5))
+    values[:, 2] = -45
+    layer = np.full(len(x), -1)
+    closest = np.zeros(len(x), int)
+    for block in np.array_split(np.arange(len(x)), len(x) // 30000 + 1):
+        part = x[block] * R
         distance, j = tree.query(part, k=8, distance_upper_bound=45)
         i = j % len(a)
         offset = part[:, None] - a[i]
         depth = np.sum(offset * normal[i], axis=2)
         lateral = np.linalg.norm(offset - depth[:, :, None] * normal[i], axis=2)
-        weight = np.where(np.isfinite(distance), 1 / (1 + distance**2), 0)
-        weight /= np.maximum(weight.sum(1, keepdims=True), 1.0e-20)
+        lateral[~np.isfinite(distance)] = np.inf
+        valid = np.isfinite(distance[:, 0])
+        rows = block[valid]
+        values[rows, 2] = 10 - lateral[valid].min(1)
+        layer[rows], closest[rows] = np.divmod(j[valid, 0], len(a))
 
-        def mean(field):
-            return np.sum(field * weight, axis=1)
-
-        edge = np.where(np.isfinite(distance[:, 0]), 10 - lateral.min(1), -45)
-        values.append(np.c_[mean(depth), mean(length[i]), edge, mean(thick[i]), mean(sediment[i])])
-    return np.vstack(values)
+    for k, s in enumerate(fractions):
+        rows = np.flatnonzero(layer == k)
+        if not len(rows):
+            continue
+        sites = terrain.sampling.Sphere(terrain.geographic(layers[k]))
+        query = terrain.geographic(x[rows])
+        field = np.column_stack([sites.linear(col, query) for col in profiles.T])
+        # At folds and open edges a spherical triangle can bridge unrelated
+        # columns. Keep the local paired observation if it is closer in 3D.
+        point = x[rows] * R
+        near = closest[rows]
+        predicted = (1 - s) * field[:, :3] + s * field[:, 3:6]
+        fallback = np.linalg.norm(predicted - point, axis=1) > np.linalg.norm(
+            layers[k, near] - point, axis=1
+        )
+        field[fallback] = profiles[near[fallback]]
+        axis = field[:, 3:6] - field[:, :3]
+        values[rows, 1] = np.linalg.norm(axis, axis=1)
+        values[rows, 0] = np.sum((point - field[:, :3]) * axis, axis=1) / values[rows, 1]
+        values[rows, 3:] = field[:, 6:]
+    return values
 
 
 # %% Shared faces form the outer slab shell and the internal slab Moho.

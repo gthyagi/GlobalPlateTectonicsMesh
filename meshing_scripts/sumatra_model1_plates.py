@@ -16,8 +16,6 @@ import h5py
 import numpy as np
 import pyvista as pv
 from matplotlib.path import Path as Polygon
-from scipy.interpolate import LinearNDInterpolator, RegularGridInterpolator
-from scipy.ndimage import distance_transform_edt
 from scipy.spatial import cKDTree
 from scipy.sparse import csr_matrix
 from scipy.sparse.csgraph import connected_components, maximum_flow, breadth_first_order
@@ -55,10 +53,11 @@ def continental(ll):
 def ocean_age(ll):
     with h5py.File(age_file) as f:
         x, y, z = f["lon"][:], f["lat"][:], f["z"][:] / 100.0
-    # Missing ages use the nearest valid grid pixel, as in the archived notebook.
-    missing = ~np.isfinite(z)
-    nearest = distance_transform_edt(missing, return_distances=False, return_indices=True)
-    age = RegularGridInterpolator((x, y), z[tuple(nearest)].T)(ll)
+    origin = np.array([x[0], y[0]], dtype=float)
+    step = np.array([x[-1], y[-1]]) - origin
+    step /= [len(x) - 1, len(y) - 1]
+    terrain.sampling.fill_missing(z, origin, step)
+    age = terrain.sampling.raster(z, (ll - origin) / step)
     assert np.isfinite(age).all() and age.min() >= 0
     return age
 
@@ -92,9 +91,7 @@ def upper_base(ll, margin, elev):
     ) & ~full.contains_points(xy)
     points = np.vstack([margin, rim, xy[keep]])
     values = np.r_[np.zeros(len(margin)), np.full(len(rim), 90.0), z[j, i][keep]]
-    depth = LinearNDInterpolator(points, values)(ll[wedge])
-    missing = ~np.isfinite(depth)
-    depth[missing] = values[cKDTree(points).query(ll[wedge][missing])[1]]
+    depth = terrain.sampling.Sphere(points).linear(values, ll[wedge])
     base = 90.0 - elev
     base[wedge] = np.clip(depth, -elev[wedge], base[wedge])
     return base
@@ -105,9 +102,8 @@ def fields(pts, top, edges):
     ll = terrain.geographic(pts)
     depth = R * (1 - np.linalg.norm(pts, axis=1))
     skin = np.unique(top)
-    dist, near = cKDTree(ll[skin]).query(ll, k=4)
-    weights = 1 / np.maximum(dist, 1e-10) ** 2
-    elev = np.average(-depth[skin[near]], weights=weights, axis=1)
+    elev = terrain.sampling.Sphere(ll[skin]).linear(-depth[skin], ll)
+    elev[skin] = -depth[skin]
     margin = np.unique(edges)
     a, b = edges.T
     graph = csr_matrix((np.ones(len(a)), (a, b)), shape=(len(pts),) * 2)

@@ -13,7 +13,7 @@ from tempfile import TemporaryDirectory
 import gmsh
 import numpy as np
 import pyvista as pv
-from scipy.ndimage import gaussian_filter, gaussian_filter1d, map_coordinates
+from scipy.ndimage import gaussian_filter, gaussian_filter1d
 from scipy.spatial import cKDTree
 from scipy.sparse import csr_matrix
 from scipy.sparse.csgraph import breadth_first_order
@@ -84,12 +84,10 @@ def horizons(x, offset, incoming, upper):
         np.add.at(z, (i, j), values[sel])
         z /= np.maximum(n, 1)
         # Uniform geographic bins prevent the densely sampled trench dominating the fit.
-        empty = n == 0
-        from scipy.ndimage import distance_transform_edt
-
-        nearest = distance_transform_edt(empty, return_distances=False, return_indices=True)
-        field = gaussian_filter(z[tuple(nearest)], sigma / step)
-        return lambda ll: map_coordinates(field, ((ll - origin) / step).T, order=1, mode="nearest")
+        z[n == 0] = np.nan
+        terrain.sampling.fill_missing(z.T, origin / km, step / km)
+        field = gaussian_filter(z, sigma / step)
+        return lambda ll: terrain.sampling.raster(field.T, (ll - origin) / step)
 
     oc = smooth(incoming, offset >= 0, 18.0)
     up = smooth(upper, offset < 0, 9.0)

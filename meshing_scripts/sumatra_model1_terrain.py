@@ -13,14 +13,15 @@ import h5py
 import numpy as np
 import pyvista as pv
 import underworld3 as uw
-from scipy.ndimage import gaussian_filter, map_coordinates
+from scipy.ndimage import gaussian_filter
 from scipy.spatial import cKDTree
 from underworld3.meshing._sphere_surface import _flip_creased_sphere_edges
 
 try:
     import benchmark_sumatra_tets as shell
+    import sumatra_stripy as sampling
 except ModuleNotFoundError:
-    from meshing_scripts import benchmark_sumatra_tets as shell
+    from meshing_scripts import benchmark_sumatra_tets as shell, sumatra_stripy as sampling
 
 if not gmsh.__version__.startswith("5.") or uw.mpi.size != 1 or not __debug__:
     raise RuntimeError("Use Gmsh 5 on a single MPI rank with assertions enabled.")
@@ -56,19 +57,18 @@ class Terrain:
         assert self.z.min() > -12000 and self.z.max() < 9000
 
     def sample(self, ll):
-        ij = ((ll - self.origin) / self.step).T[::-1]
-        return map_coordinates(self.z, ij, order=1, output=float, cval=np.nan)
+        return sampling.raster(self.z, (ll - self.origin) / self.step)
 
     def heights(self, ll, h):
         # Average the native pixels, then filter at a scale set by the local edge length.
         rows, cols = self.z.shape
         base = self.z.reshape(rows // 3, 3, cols // 3, 3).mean(axis=(1, 3), dtype=np.float32)
-        ij = (((ll - self.origin) / self.step - 1) / 3).T[::-1]
+        xy = ((ll - self.origin) / self.step - 1) / 3
         levels = np.array([0, 1, 2, 4, 8])
         samples = []
         for sigma in levels:
             layer = gaussian_filter(base, sigma) if sigma else base
-            samples.append(map_coordinates(layer, ij, order=1, cval=np.nan))
+            samples.append(sampling.raster(layer, xy))
         s = np.clip(0.35 * h / (111.195 * 3 * self.step[0]), 0, levels[-1])
         k = np.searchsorted(levels, s, side="left").clip(1)
         w = (s - levels[k - 1]) / (levels[k] - levels[k - 1])
