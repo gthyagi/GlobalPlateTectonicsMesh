@@ -11,9 +11,8 @@ from tempfile import TemporaryDirectory
 
 import numpy as np
 import pyvista as pv
-from matplotlib.tri import LinearTriInterpolator, Triangulation
-from scipy.ndimage import distance_transform_edt
-from scipy.interpolate import RegularGridInterpolator
+import stripy
+from matplotlib.tri import Triangulation
 from scipy.spatial import cKDTree
 
 try:
@@ -46,6 +45,42 @@ def crust1():
     return lon, lat, sed, crystal
 
 
+# %% One spherical triangulation per plate. Fill the grid around each margin
+# with the closest same-plate sample so the fit never borrows across the trench.
+def plate_grid(lon, lat, valid, withheld=None):
+    train = valid.copy()
+    if withheld is not None:
+        axis, fold = withheld
+        train &= np.indices(valid.shape)[axis] % 5 != fold
+    rng = np.random.default_rng(42)
+    ids = rng.permutation(np.flatnonzero(train))
+    sites = stripy.sTriangulation(np.radians(lon.flat[ids]), np.radians(lat.flat[ids]), tree=True)
+    west, south = terrain.corners.min(0) - 3
+    east, north = terrain.corners.max(0) + 3
+    region = (lon >= west) & (lon <= east) & (lat >= south) & (lat <= north)
+    if withheld is not None:
+        region &= np.indices(valid.shape)[axis] % 5 != fold
+    grid = rng.permutation(np.flatnonzero(region))
+    x, y = np.radians(lon.flat[grid]), np.radians(lat.flat[grid])
+    # Keep observed cells exact. Only query distances for missing profiles.
+    missing = ~train.flat[grid]
+    distance, nearest = sites.nearest_vertices(x[missing], y[missing])
+    assert np.isfinite(distance).all()
+    source_ids = grid.copy()
+    source_ids[missing] = ids[nearest.ravel()]
+    assert train.flat[source_ids].all()
+    return stripy.sTriangulation(x, y), source_ids
+
+
+def interpolate(mesh, data, query, **kwargs):
+    v, status = mesh.interpolate(*np.radians(query).T, data, **kwargs)
+    if np.any(status != 0) or not np.isfinite(v).all():
+        raise ValueError(
+            f"stripy interpolation failed or extrapolated: {np.unique(status,return_counts=True)}"
+        )
+    return v
+
+
 # %% Interpolate the coarse thicknesses independently on each side of the trench.
 def horizons(g, mat, folder):
     top = pv.read(hwr.bases.b.output / "terrain.vtp")
@@ -56,17 +91,20 @@ def horizons(g, mat, folder):
     # Use the actual top triangles to locate each CRUST1 column and the local terrain.
     tri = Triangulation(*xy[ids].T, triangles=top.regular_faces.copy())
     find = tri.get_trifinder()
-    elev = (np.linalg.norm(top.points, axis=1) - 1) * R
     rock = R * (1 - np.linalg.norm(g.points, axis=1))
-    interpolate = LinearTriInterpolator(tri, elev)
-    ground = interpolate(*xy.T)
-    missing = np.ma.getmaskarray(ground)
-    # Floating-point roundoff can put points on the side walls just outside the chart.
+    # Intersect each radial column with its existing terrain facet. Keep the
+    # Gmsh surface connectivity, including the prescribed plate edges.
+    face = find(*xy.T)
+    missing = face < 0
     if missing.any():
         inside = xy[missing] + 1.0e-8 * (xy[ids].mean(0) - xy[missing])
-        ground[missing] = interpolate(*inside.T)
-    assert not np.ma.getmaskarray(ground).any()
-    depth = rock + np.asarray(ground)
+        face[missing] = find(*inside.T)
+    assert (face >= 0).all()
+    a, b, c = top.points[top.regular_faces].transpose(1, 0, 2)
+    normal = np.cross(b - a, c - a)
+    direction = g.points / np.linalg.norm(g.points, axis=1)[:, None]
+    radius = np.sum(normal * a, axis=1)[face] / np.sum(normal[face] * direction, axis=1)
+    depth = rock + R * (radius - 1)
     depth[ids] = 0.0
     # Identify terrain material from the incident tetrahedron. Interior faces occur twice.
     skin = g.extract_surface(algorithm="dataset_surface")
@@ -89,11 +127,10 @@ def horizons(g, mat, folder):
     for k, name in plates.items():
         valid = (locate >= 0) & (owner[locate] == k)
         assert valid.any() and (sed[valid] >= 0).all() and (crystal[valid] > 0).all()
-        # Extend the nearest same-plate profile to the rim before bilinear interpolation.
-        fill = distance_transform_edt(~valid, return_distances=False, return_indices=True)
-        data = np.stack([sed, crystal], axis=-1)[tuple(fill)]
-        lookup = RegularGridInterpolator((lat[:, 0], lon[0, :]), data)
-        s, c = lookup(xy[:, ::-1]).T
+        sphere, samples = plate_grid(lon, lat, valid)
+        # Linear interpolation preserves non-negative layer thicknesses.
+        s, c = (interpolate(sphere, field.flat[samples], xy, order=1) for field in (sed, crystal))
+        assert (s >= 0).all() and (c > 0).all()
         values[name] = np.stack([s, s + c])
         surface = pv.PolyData.from_regular_faces(g.points, faces[owner == k]).clean()
         d, ix = cKDTree(g.points).query(surface.points)
@@ -530,7 +567,7 @@ def publish(folder, report, uw_result, fields):
         source=str(archive / "crust1.bnds"),
         mesh=str(source / "mesh.msh"),
         grid_spacing_degrees=1,
-        method="Separate bilinear thickness fields anchored to GEBCO. P0 material fractions integrate linear basement and Moho cuts inside parent cells.",
+        method="Separate stripy spherical linear thickness fields anchored to GEBCO. P0 material fractions integrate linear basement and Moho cuts inside parent cells.",
         scope="Crust and sediments occupy fractions of MaterialID 2 and 3. The solver mesh is unchanged. No crustal rheology is assigned.",
         units="Depth in km below sea level. Crystalline thickness excludes water, ice and sediment.",
         samples="Target percentiles weighted by terrain triangle area. Available thickness limited by distance to first plate exit on 4000 area-weighted rays per plate.",

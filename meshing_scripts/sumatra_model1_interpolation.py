@@ -1,14 +1,11 @@
-# %% Compare CRUST1.0 on the fixed Model 1 terrain.
+# %% Compare stripy interpolation of CRUST1.0 on the fixed Model 1 terrain.
 # PYVISTA_OFF_SCREEN=true output/gmsh5/uw3-gmsh5 meshing_scripts/sumatra_model1_interpolation.py
 import json
 from importlib.metadata import version
 
 import numpy as np
 import pyvista as pv
-import stripy
 from matplotlib.tri import Triangulation
-from scipy.interpolate import RectBivariateSpline, RegularGridInterpolator
-from scipy.ndimage import distance_transform_edt
 
 if __package__:
     from . import sumatra_model1_crust as crust
@@ -16,48 +13,23 @@ else:
     import sumatra_model1_crust as crust
 
 output = crust.output.parent / "model1_interpolation"
-methods = ["SciPy_linear", "SciPy_cubic", "Stripy_linear", "Stripy_cubic", "Stripy_tension"]
+methods = ["Stripy_linear", "Stripy_cubic", "Stripy_tension"]
 
 
-# %% Use the existing nearest same-plate extension to avoid crossing the trench.
+# %% Use the production stripy fit as the reference for both cubic variants.
 def predict(lon, lat, values, valid, query, withheld=None):
-    train = valid.copy()
-    keep_y = np.ones(valid.shape[0], bool)
-    keep_x = np.ones(valid.shape[1], bool)
-    if withheld is not None:
-        axis, fold = withheld
-        (keep_y, keep_x)[axis][fold::5] = False
-        train &= keep_y[:, None] & keep_x[None, :]
-    nearest = distance_transform_edt(~train, return_distances=False, return_indices=True)
-    grid = values[tuple(nearest)]
-    # A common three-degree halo puts all target points inside the triangulation.
-    rows, cols = np.where(valid)
-    window = np.s_[rows.min() - 3 : rows.max() + 4, cols.min() - 3 : cols.max() + 4]
-    x, y, z = lon[window], lat[window], grid[window]
-    take = np.ix_(keep_y[window[0]], keep_x[window[1]])
-    x, y, z = x[take], y[take], z[take]
-    qx, qy = query.T
-    linear = RegularGridInterpolator((y[:, 0], x[0]), z)
-    cubic = RectBivariateSpline(y[::-1, 0], x[0], z[::-1], s=0)
-    results = [linear((qy, qx)), cubic.ev(qy, qx)]
-    # Permute deterministically so the first three samples span a spherical triangle.
-    order = np.random.default_rng(42).permutation(x.size)
-    sphere = stripy.sTriangulation(np.deg2rad(x.ravel()[order]), np.deg2rad(y.ravel()[order]))
-    data = z.ravel()[order].copy()
-    # Hold the gradients fixed so only the tension differs between cubic fits.
+    sphere, samples = crust.plate_grid(lon, lat, valid, withheld)
+    data = values.flat[samples]
     grad = np.vstack(sphere.gradient_xyz(data, nit=30))
     tension = sphere.get_spline_tension_factors(data, grad=grad)
     assert np.isfinite(grad).all() and np.isfinite(tension).all()
-    for degree, sigma in [(1, None), (3, None), (3, tension)]:
-        val, status = sphere.interpolate(
-            np.deg2rad(qx), np.deg2rad(qy), data, order=degree, sigma=sigma, grad=grad
-        )
-        if np.any(status != 0) or not np.isfinite(val).all():
-            raise ValueError(
-                f"Interpolation failed or extrapolated: {np.unique(status,return_counts=True)}"
-            )
-        results.append(val)
-    return np.stack(results)
+    return np.stack(
+        [
+            crust.interpolate(sphere, data, query, order=1),
+            crust.interpolate(sphere, data, query, order=3, grad=grad),
+            crust.interpolate(sphere, data, query, order=3, grad=grad, sigma=tension),
+        ]
+    )
 
 
 # %% Recompute the extension in each fold so held-out samples cannot leak in.
@@ -66,7 +38,7 @@ def compare():
     skin = pv.read(crust.output / "thickness.vtp")
     original = json.loads((crust.output / "quality.json").read_text())
     lon, lat, sed, rock = crust.crust1()
-    report = {"versions": {p: version(p) for p in ("scipy", "stripy", "numpy", "pyvista")}}
+    report = {"versions": {p: version(p) for p in ("stripy", "numpy", "pyvista")}}
     report["validation"] = (
         "Five folds by latitude and five by longitude. Each real source is withheld twice. Same-plate padding recomputed from training points."
     )
@@ -90,9 +62,7 @@ def compare():
             print(name, key, valid.sum(), flush=True)
             result = predict(lon, lat, values, valid, coords)
             nodes = predict(lon, lat, values, valid, np.c_[lon[valid], lat[valid]])
-            np.testing.assert_allclose(
-                nodes[:3], np.broadcast_to(values[valid], nodes[:3].shape), atol=0.002
-            )
+            np.testing.assert_allclose(nodes[0], values[valid], atol=1e-7)
             np.testing.assert_allclose(result[0], skin[key + "_km"][idx], atol=1e-7)
             errors = []
             # Test each source twice, once with its latitude removed, once with
@@ -132,7 +102,7 @@ def compare():
         }
         parts.append(part)
     combined = pv.merge(parts, merge_points=False)
-    combined.set_active_scalars("Crystalline_Stripy_cubic_km")
+    combined.set_active_scalars("Crystalline_Stripy_linear_km")
     combined.save(output / "comparison.vtp")
     (output / "metrics.json").write_text(json.dumps(report, indent=2) + "\n")
 
@@ -157,7 +127,12 @@ def show():
     ]:
         fig = Figure(figsize=(13, 10.5), facecolor="white")
         fig.text(
-            0.045, 0.95, "Sumatra Model 1   /   " + title, fontsize=21, weight="bold", color=ink
+            0.045,
+            0.95,
+            "Sumatra Model 1   /   stripy   /   " + title,
+            fontsize=21,
+            weight="bold",
+            color=ink,
         )
         fig.text(
             0.045,
@@ -183,13 +158,13 @@ def show():
             )
             for col, (key, label) in enumerate(
                 [
-                    ("SciPy_linear", "SciPy bilinear"),
-                    ("Stripy_cubic", "stripy spherical cubic"),
-                    ("delta_Stripy_cubic", "stripy − SciPy"),
+                    ("Stripy_linear", "Spherical linear"),
+                    ("Stripy_cubic", "Spherical cubic"),
+                    ("Stripy_tension", "Cubic with tension"),
                 ]
             ):
-                cmap = "RdBu_r" if col == 2 else "viridis"
-                limits = (-2, 2) if col == 2 else lim
+                cmap = "viridis"
+                limits = lim
                 ax = fig.add_axes([0.065 + 0.31 * col, bottom, 0.304, 0.316])
                 view = pv.Plotter(off_screen=True, window_size=(940, 810))
                 view.set_background("white")
