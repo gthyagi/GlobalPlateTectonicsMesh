@@ -11,10 +11,10 @@ The [data guide](data/README.md) explains how to access the local
 
 | Mesh component | Available datasets | What they constrain |
 | --- | --- | --- |
-| Oceanic crust | Hasterok `plates.shp` and `oc_boundaries.shp`, GEBCO `gebco5x5.grd`, sediment thickness `sedmap.grd` | Map oceanic areas and estimate the top of the crust beneath sediments. The Moho requires a separate depth model. |
+| Oceanic crust | Hasterok plate polygons, GEBCO 2026 and [CRUST1.0](https://igppweb.ucsd.edu/~gabi/crust1.html) | Place the sediment basement and Moho beneath the seafloor. |
 | Lithosphere | `global_gprv.shp` and seafloor age `interp_age.3.2g.nc` | Delineate geological provinces. A cooling model can estimate oceanic lithosphere thickness from age. |
 | Slabs | USGS Slab2 depth, dip, strike and thickness grids | Trace the subducted plate in 3D. Slab thickness and the width of the weak zone are separate quantities. |
-| Upper plate | Hasterok `plates.shp`, `PB2002_plates.json` and Slab2 depths | Use the direction of increasing slab depth to identify the overriding plate and map the interface. |
+| Upper plate | Hasterok `plates.shp`, `PB2002_plates.json`, Slab2 and CRUST1.0 | Limit the crustal column to the available plate thickness in the forearc. |
 | Plate boundaries | `plate_boundaries.shp`, `PB2002_steps.json` and `trenches_usgs_2017.csv` | Locate trenches, ridges, transforms and collision zones to label and refine the mesh. |
 
 The LITHO1.0 notebooks in `gmsh_workflows/PlateBoundaries/` use the external
@@ -34,7 +34,8 @@ Its physical width can stay fixed as the mesh resolution changes.
 
 ## Current scope
 
-The Sumatra tests use the **USGS Slab2 depth grid** to embed the interface
-as a surface or a weak zone. The other datasets are candidates for the full
-plate model. The tests check mesh geometry and quality. Rheology and plate
-motion remain future work.
+The Sumatra tests embed Slab2 as a surface or a weak zone. In the separate
+[Model 1 crust workflow](meshing_scripts/sumatra_model1_crust.py), the archived
+1° CRUST1.0 profiles define sediment and crystalline crust fractions in the
+HWR-2 tetrahedra. The Moho can cross a cell. Rheology and plate motion remain
+future work.
