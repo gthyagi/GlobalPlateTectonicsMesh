@@ -78,14 +78,18 @@ class Terrain:
 
 
 # %% Grade the mesh toward the trench and areas with steep relief.
-def margin():
+def margin_samples():
     ocean = np.loadtxt(archive / "oc_plate_bd.txt", delimiter=",")
     wall = set(map(tuple, perimeter.reshape(-1, 2)))
-    trace = np.array([p for p in ocean if tuple(p) not in wall])
+    return np.array([p for p in ocean if tuple(p) not in wall])
+
+
+def margin():
+    trace = margin_samples()
     return np.vstack([np.linspace(a, b, 4, endpoint=False) for a, b in zip(trace, trace[1:])])
 
 
-def size_field(terrain):
+def relief_sizes(terrain):
     # The local range in 0.2° blocks captures mountains and rough seafloor.
     z = terrain.z
     tiles = z.reshape(z.shape[0] // 48, 48, z.shape[1] // 48, 48)
@@ -95,7 +99,12 @@ def size_field(terrain):
     h = np.select([relief > 1400, relief > 600, high > -500], [5.0, 8.0, 10.0], default=18.0)
     y, x = np.divmod(np.arange(len(h)), z.shape[1] // 48)
     ll = terrain.origin + (np.c_[x, y] * 48 + 23.5) * terrain.step
-    xyz = shell.points(*ll.T, -0.0005 * (high + low))
+    return ll, 0.5 * (high + low), h
+
+
+def size_field(terrain):
+    ll, elevation, h = relief_sizes(terrain)
+    xyz = shell.points(*ll.T, -elevation / 1000)
     line = margin()
     trench = shell.points(*line.T, -terrain.sample(line) / 1000)
     shell._set_size_field(
@@ -140,7 +149,7 @@ def fit_terrain(terrain):
     return xyz[nodes]
 
 
-def optimise(report):
+def optimise(report, *, target=0.21):
     # UW3 expects DMPlex vertex order. Keep the terrain and spherical base pinned.
     from underworld3.utilities.tetrahedral_smoothing import _smooth
 
@@ -160,7 +169,7 @@ def optimise(report):
         radial[c[(q <= 0.2) & fixed[c].all(1)]] = True
         for tag in (1, 2):
             radial[np.isin(ids, mesh.getNodes(2, tag, True, False)[0])] = False
-        new = _smooth(x, c[:, [1, 0, 2, 3]], q.copy(), fixed & ~radial, 0.21)
+        new = _smooth(x, c[:, [1, 0, 2, 3]], q.copy(), fixed & ~radial, target)
         np.testing.assert_array_equal(x[fixed & ~radial], new[fixed & ~radial])
         if radial.any():
             ratio = np.linalg.norm(new[radial], axis=1) / np.linalg.norm(x[radial], axis=1)
@@ -229,9 +238,9 @@ def quality(grid):
     return dict(count=len(q), minimum=float(q.min()), failed=int((q <= 0.2).sum()))
 
 
-def reload_shell(path, report):
+def load_mesh(path):
     print("Reading the spherical mesh in UW3", flush=True)
-    model = uw.discretisation.Mesh(
+    return uw.discretisation.Mesh(
         str(path),
         simplex=True,
         degree=1,
@@ -242,6 +251,11 @@ def reload_shell(path, report):
         useMultipleTags=True,
         markVertices=True,
     )
+
+
+def reload_shell(path, report, *, check_edges=None, model=None):
+    if model is None:
+        model = load_mesh(path)
     dm = model.dm
 
     def group(name, value, height):
@@ -281,6 +295,8 @@ def reload_shell(path, report):
 
     faces = np.array([corners_of(i) for i in all_ids])
     tags = np.repeat([w.value for w in shell.Walls], list(labels.values()))
+    if check_edges is not None:
+        check_edges(dm, xyz, faces[tags == shell.Walls.Upper.value])
     lower = xyz[np.unique(faces[tags == 1])]
     np.testing.assert_allclose(np.linalg.norm(lower, axis=1) * R, R - depth, atol=1.0e-6, rtol=0)
     ids, local = np.unique(faces[tags == 2], return_inverse=True)
@@ -330,6 +346,28 @@ def assess(top, terrain, trench, report):
     print(report)
 
 
+# %% Use the same sea-level break for each Model 1 view.
+def relief_palette():
+    from matplotlib.colors import LinearSegmentedColormap
+
+    return LinearSegmentedColormap.from_list(
+        "relief",
+        [
+            (0, "#0a204e"),
+            (0.15, "#104786"),
+            (0.34, "#237db0"),
+            (0.53, "#63bfc6"),
+            (0.7139, "#cbecea"),
+            (0.7143, "#346d54"),
+            (0.76, "#94ae66"),
+            (0.85, "#e6c17b"),
+            (0.93, "#a45d39"),
+            (1, "#fff6f1"),
+        ],
+        N=1024,
+    )
+
+
 # %% PyVista sections use the actual tetrahedra at true vertical scale.
 def show(grid, top, walls):
     plot = pv.Plotter(shape="1|2", splitting_position=0.56, window_size=(3200, 1640), border=False)
@@ -355,30 +393,11 @@ def show(grid, top, walls):
     section = grid.slice(normal=z, origin=(0, 0, 0))
     trace = top.slice(normal=z, origin=(0, 0, 0))
     title(0, "Sumatra   /   Model 1", "GEBCO 2026 terrain      Orange marks the equatorial section")
-    # Use a sharp colour transition at sea level and a continuous scale on each side.
-    from matplotlib.colors import LinearSegmentedColormap
-
-    palette = LinearSegmentedColormap.from_list(
-        "relief",
-        [
-            (0, "#0a204e"),
-            (0.15, "#104786"),
-            (0.34, "#237db0"),
-            (0.53, "#63bfc6"),
-            (0.7139, "#cbecea"),
-            (0.7143, "#346d54"),
-            (0.76, "#94ae66"),
-            (0.85, "#e6c17b"),
-            (0.93, "#a45d39"),
-            (1, "#fff6f1"),
-        ],
-        N=1024,
-    )
     plot.add_mesh(walls, color="#7996ac", show_edges=True, edge_color="#374f64", line_width=0.35)
     plot.add_mesh(
         top,
         scalars="Elevation_m",
-        cmap=palette,
+        cmap=relief_palette(),
         clim=(-10000, 4000),
         n_colors=1400,
         lighting=False,
