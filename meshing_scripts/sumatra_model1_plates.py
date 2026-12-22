@@ -483,7 +483,7 @@ def verify_uw(path, g, mat, faces, labels, top, lines, curves, report):
 
 
 # %% Inspect actual material shells and measure thickness along independent radial sections.
-def assess(g, mat, f, faces, labels, top, report):
+def assess(g, mat, f, faces, labels, top, report, *, ocean_thickness=cooling):
     t = g.cells_dict[10]
     volumes = g.compute_cell_sizes(length=False, area=False, volume=True)["Volume"] * R**3
     assert volumes.min() > 0
@@ -524,7 +524,7 @@ def assess(g, mat, f, faces, labels, top, report):
     land = f["cont"][sample].sum(1) >= 2
     target = np.where(
         incoming,
-        np.where(land, 90.0, cooling(f["age"][sample].mean(1))),
+        np.where(land, 90.0, ocean_thickness(f["age"][sample].mean(1))),
         np.maximum(0.0, f["base"][sample].mean(1) - depth),
     )
     actual = np.full(len(sample), np.nan)
@@ -549,12 +549,12 @@ def assess(g, mat, f, faces, labels, top, report):
     return interface
 
 
-def export(g, mat, f, interface, folder, *, traces=None):
+def export(g, mat, f, interface, folder, *, traces=None, ocean_thickness=cooling):
     t = g.cells_dict[10]
     age = np.full(len(t), np.nan, dtype=np.float32)
     age[mat == 2] = f["age"][t[mat == 2]].mean(1)
     thickness = np.full(len(t), np.nan, dtype=np.float32)
-    thickness[mat == 2] = cooling(age[mat == 2])
+    thickness[mat == 2] = ocean_thickness(age[mat == 2])
     thickness[mat == 4] = 90.0
     thickness[mat == 3] = (f["base"] + f["elev"])[t[mat == 3]].mean(1).clip(0, 90)
     fields = {"MaterialID": mat, "Age_Ma": age, "TargetThickness_km": thickness}

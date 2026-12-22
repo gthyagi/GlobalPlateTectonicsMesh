@@ -219,8 +219,13 @@ def curtain(sh, name, r0, r1, left, right, u0, u1):
     sh.patch(name, [r0, right, r1[::-1], left[::-1]], lambda x: np.c_[arc, x[:, 2]], lift, 22.0)
 
 
-def build():
+def build(*, ocean_thickness=None):
     x, top, _, _, margin, inc, off, oc0, up0 = original()
+    if ocean_thickness is not None:
+        ll = terrain.geographic(top.points)
+        ocean = (off >= 0) & ~plates.continental(ll)
+        oc0 = oc0.astype(float)
+        oc0[ocean] = x[ocean, 2] + ocean_thickness(plates.ocean_age(ll[ocean]))
     oc, up = horizons(x, off, oc0, up0)
     sh = Shell(x)
     sh.surfaces["incoming"] = top.regular_faces[inc]
@@ -663,7 +668,7 @@ def load_model():
     return b.load_model(output / "mesh.msh")
 
 
-def check_exits(g, top, interface, report):
+def check_exits(g, top, interface, report, *, ocean_thickness=plates.cooling):
     # The near-vertical front and the incoming base have the same material pair.
     # Distinguish paths leaving through that front from basal thickness samples.
     sample = top[np.random.default_rng(1).choice(len(top), 8000, replace=False)]
@@ -679,7 +684,7 @@ def check_exits(g, top, interface, report):
     target = np.where(
         is_land,
         90.0,
-        plates.cooling(
+        ocean_thickness(
             plates.ocean_age(terrain.geographic(g.points[sample].reshape(-1, 3)))
             .reshape(-1, 3)
             .mean(1)
