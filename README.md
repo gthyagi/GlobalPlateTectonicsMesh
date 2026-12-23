@@ -34,16 +34,14 @@ Its physical width can stay fixed as the mesh resolution changes.
 
 ## Current scope
 
-Model 1 uses [SciPy for regular grids and stripy for spherical observations](meshing_scripts/sumatra_sampling.py).
-GEBCO, seafloor age and smoothed plate bases use bilinear interpolation.
-Slab2 and CRUST1.0 use spherical triangulations. The [benchmark](meshing_scripts/benchmark_sumatra_interpolation.py)
-compares both raster methods on the same terrain mesh.
+The [Model 1 surface preview](meshing_scripts/sumatra_model1_horizons.py)
+builds the incoming plate and slab together from paired archived profiles.
+GEBCO sets the terrain, CRUST1.0 constrains crustal thickness and HWR-2
+sets the incoming oceanic lithosphere thickness from seafloor age.
+The upper plate follows the slab through the forearc.
 
-The [surface-first Model 1 build](meshing_scripts/sumatra_model1_surface_first.py)
-uses the labelled surfaces and crust profiles in `output/gmsh5/hybrid_build/`
-as a starting point. It fits the slab to the archived paired samples, blends
-the Moho and lithospheric base across the trench, and closes eight material
-shells before Gmsh 5 fills them. The new mesh and PyVista comparisons are in
-`output/gmsh5/model1_surface_first/model1_full/`. Check `comparison.png` for
-surface smoothness and `errors.png` for departures from the source geometry.
-The largest discrepancies occur near the regional edges and in the slab Moho.
+The six open surfaces in `output/model1_horizons/` use kilometres.
+Inspect `profiles.png` for the joins, `turns.png` for local bends and
+`validation.json` for source discrepancies, especially at the northern base.
+To inspect the saved surfaces in linked PyVista windows, run
+`./output/gmsh5/uw3-gmsh5 meshing_scripts/sumatra_model1_horizons.py --view`.
