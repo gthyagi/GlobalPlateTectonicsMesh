@@ -40,8 +40,11 @@ GEBCO sets the terrain, CRUST1.0 constrains crustal thickness and HWR-2
 sets the incoming oceanic lithosphere thickness from seafloor age.
 The upper plate follows the slab through the forearc.
 
-The six open surfaces in `output/model1_horizons/` use kilometres.
-Inspect `profiles.png` for the joins, `turns.png` for local bends and
-`validation.json` for source discrepancies, especially at the northern base.
+The six open surfaces in `output/model1_horizons_refit/` use kilometres.
+The fit adjusts the shallow base against the archived depths and estimates
+the deep rim from the paired top and base. Inspect `profiles.png` for the
+joins, `turns.png` for local bends and `validation.json` for source distances.
+When the original `output/model1_horizons/` preview is present, the script
+also saves `comparison.png` and `comparison.json` for the two original outliers.
 To inspect the saved surfaces in linked PyVista windows, run
 `./output/gmsh5/uw3-gmsh5 meshing_scripts/sumatra_model1_horizons.py --view`.

@@ -27,3 +27,40 @@ def test_angles_include_the_shared_seam():
 def test_preserve_linear_tip_slope():
     line = np.tile(np.arange(60.0), (20, 1))
     np.testing.assert_allclose(np.diff(h.extend(line, (2, 3)), axis=1), 1.0)
+
+
+def test_paired_rim_fit_retains_shallow_nodes_and_spacing():
+    # A single deeper observation belongs to the top and its paired base.
+    lon, lat = np.meshgrid(np.linspace(100.0, 101.0, 21), np.linspace(-1.0, 1.0, 31))
+    ll = np.stack((lon, lat), axis=-1)
+    depth = np.broadcast_to(np.linspace(60, 300, 21), lon.shape)
+    sheets = {
+        key: h.xyz(ll, depth + offset)
+        for key, offset in [("PlateTop", 0), ("PlateMoho", 8), ("PlateBase", 100)]
+    }
+    old = {k: v.copy() for k, v in sheets.items()}
+    tip = old["PlateTop"][15, -1]
+    direction = h.normal(tip - old["PlateTop"][15, -4])
+    h.fit_termination(sheets, 0, (tip + 12 * direction)[None], old["PlateBase"][15, -1:])
+    for key in sheets:
+        np.testing.assert_array_equal(sheets[key][:, :16], old[key][:, :16])
+    move = sheets["PlateTop"] - old["PlateTop"]
+    np.testing.assert_allclose(move, sheets["PlateMoho"] - old["PlateMoho"], atol=1.0e-9)
+    assert np.linalg.norm(move[15, -1]) >= 11.99
+    assert np.linalg.norm(sheets["PlateBase"][15, -1] - old["PlateBase"][15, -1]) >= 11.99
+
+
+def test_shallow_base_fit_tapers_on_both_sides():
+    # A uniform 15 km correction in the observations should fade away on
+    # either side of the join without introducing a step at the trench.
+    d = np.broadcast_to(np.arange(-300.0, 306.0, 6.0), (31, 101))
+    ll = np.stack(
+        [100.0 + d / 111.0, np.broadcast_to(np.linspace(-1.0, 1.0, 31)[:, None], d.shape)], axis=-1
+    )
+    original = h.xyz(ll, np.full_like(d, 100.0))
+    observed = h.xyz(ll, np.full_like(d, 115.0))[abs(d) < 100]
+    updated = original.copy()
+    h.fit_shallow_base(updated, d, observed)
+    np.testing.assert_allclose(updated[abs(d) >= 258], original[abs(d) >= 258], atol=1e-9)
+    z = h.R - np.linalg.norm(updated, axis=-1)
+    np.testing.assert_allclose(z[:, 49:52], 115.0, atol=0.01)

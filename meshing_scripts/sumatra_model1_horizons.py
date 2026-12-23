@@ -4,14 +4,23 @@ import json
 from pathlib import Path
 import numpy as np
 import pyvista as pv
-from scipy.ndimage import gaussian_filter, gaussian_filter1d
+from scipy.ndimage import (
+    gaussian_filter,
+    gaussian_filter1d,
+    distance_transform_edt,
+    map_coordinates,
+)
+from scipy.spatial import cKDTree
+from scipy.sparse import diags
+from scipy.optimize import minimize
 
 if __package__:
     from . import sumatra_sampling as sampling
 else:
     import sumatra_sampling as sampling
 
-out = Path("output/model1_horizons")
+reference = Path("output/model1_horizons")
+out = Path("output/model1_horizons_refit")
 R = 6371.0
 km = np.pi * R / 180 / np.sqrt(2)
 
@@ -153,6 +162,153 @@ def observations():
     )
 
 
+# %% Restore the archived shallow base and termination in 3D.
+def archived_points(name):
+    z = np.loadtxt(
+        sampling.archive.parents[2]
+        / "slab2_data_mod/sum/sum_lld_files"
+        / f"sum_5up_{name}_lld.txt",
+        delimiter=",",
+    )
+    return xyz(z[None, :, :2], z[None, :, 2])[0]
+
+
+def fit_shallow_base(base, d, pts):
+    # Fit measured radial residuals in the near-trench zone, with a smooth
+    # continuation seaward of the outermost basal observations.
+    region = slice(np.searchsorted(d[0], -258.0), base.shape[1])
+    p = base[:, region]
+    x = d[:, region]
+    grid = normal(p)
+    tree = cKDTree(grid.reshape(-1, 3))
+    distance, ids = tree.query(normal(pts))
+    i, k = np.unravel_index(ids, x.shape)
+    use = (distance * R < 10) & (x[i, k] < 250) & (k < x.shape[1] - 3) & (k > 1)
+    i, k = i[use], k[use]
+    u = normal(pts[use])
+    vec = (u - grid[i, k]) * R
+    tang = np.stack([g[i, k] * R for g in np.gradient(grid, axis=(0, 1))], axis=2)
+    delta = np.linalg.solve(
+        tang.transpose(0, 2, 1) @ tang, (tang.transpose(0, 2, 1) @ vec[..., None])
+    )[:, :, 0]
+    ij = np.array([i, k]) + delta.T
+
+    radii = np.linalg.norm(p, axis=-1)
+    # Scatter onto a regular angular grid (~4 km near the equator) so a change of profile spacing
+    # at the trench cannot introduce a kink in the fitted depth.
+    origin = np.floor(sampling.perimeter()[:, 0].min(0)) - 2
+
+    def coords(p):
+        return ((sampling.geographic(p.reshape(-1, 3)) - origin) * 111.195 / 4).T
+
+    xy = coords(u)
+    query = coords(grid).reshape(2, *x.shape)
+    shape = tuple(
+        np.ceil((np.ceil(sampling.perimeter()[:, 0].max(0)) + 3 - origin) * 111.195 / 4).astype(int)
+    )
+    if (xy < 0).any() or (xy.max(axis=1) + 1 >= shape).any():
+        raise ValueError("Basal observations outside the interpolation grid")
+    for sigma in [6.0, 4.0, 3.0, 2.8]:
+        err = np.linalg.norm(pts[use], axis=-1) - map_coordinates(
+            radii, ij, order=1, mode="nearest"
+        )
+        val, weight = np.zeros(shape), np.zeros(shape)
+        for a in [0, 1]:
+            for b in [0, 1]:
+                r, c = np.floor(xy).astype(int) + np.array([[a], [b]])
+                w = (1 - abs(xy[0] - r)) * (1 - abs(xy[1] - c))
+                np.add.at(val, (r, c), w * err)
+                np.add.at(weight, (r, c), w)
+        density = gaussian_filter(weight, sigma)
+        corr = gaussian_filter(val, sigma) / np.maximum(1e-8, density)
+        known = density > 0.025
+        idx = distance_transform_edt(~known, return_distances=False, return_indices=True)
+        correction = gaussian_filter(corr[tuple(idx)], sigma)
+        radii += (
+            map_coordinates(correction, query, order=3)
+            * ramp((x + 230) / 190)
+            * ramp((250 - x) / 90)
+        )
+    base[:, region] = grid * radii[..., None]
+
+
+def fit_termination(s, j, top, base):
+    # Project onto the end tangent plane; adjust the outline only where
+    # observations fall beyond the end of the reconstructed slab.
+    shifts = []
+    for name, samples in [("PlateTop", top), ("PlateBase", base)]:
+        p = s[name]
+        edge = p[:, -1]
+        along = normal(np.gradient(edge, axis=0))
+        dip = normal(edge - p[:, -4])
+        outdir = normal(dip - along * (along * dip).sum(1)[:, None])
+        dist, ids = cKDTree(edge).query(samples)
+        off = samples - edge[ids]
+        push = (off * outdir[ids]).sum(1)
+        ok = (
+            (dist < 60)
+            & (push > 0)
+            & (R - np.linalg.norm(edge[ids], axis=1) > 145)
+            & inside(samples)
+        )
+        correction = np.zeros(len(edge))
+        np.maximum.at(correction, ids[ok], push[ok])
+        shifts.append((correction, normal(gaussian_filter1d(outdir, 2.2, axis=0))))
+    corr = np.maximum(shifts[0][0], shifts[1][0])
+    # Minimum displacement admissible smooth rim. Constrain only the
+    # outward component, without imposing a plateau around each peak.
+
+    n = len(corr)
+    d2 = diags([1.0, -2.0, 1.0], [0, 1, 2], shape=(n - 2, n), format="csr")
+    # Penalise both displacement and second differences of the two fitted
+    # 3D curves. A single outward distance maintains the paired termination.
+    A = diags(np.ones(n))
+    linear = np.zeros(n)
+    for key, index in [("PlateTop", 0), ("PlateBase", 1)]:
+        direction = (
+            shifts[index][1]
+            * ramp((R - np.linalg.norm(s["PlateTop"][:, -1], axis=-1) - 112) / 32)[:, None]
+        )
+        for y, w in zip(s[key][:, -1].T, direction.T):
+            op = d2 @ diags(w)
+            A += 600 * (op.T @ op)
+            linear += 600 * op.T @ (d2 @ y)
+
+    # Limit advance over data gaps. The initial deep rims lie within 15 km
+    # of a sample. Penalise going farther, allowing a smooth curve between sites.
+    support = np.full(n, np.inf)
+    offsets = np.arange(0.0, 65.0)
+    for key, pts, index in [("PlateTop", top, 0), ("PlateBase", base, 1)]:
+        edge = s[key][:, -1]
+        pred = edge[:, None] + shifts[index][1][:, None] * offsets[None, :, None]
+        distance = cKDTree(pts).query(pred)[0]
+        backed = (distance <= 15.0) & (offsets[None, :] >= corr[:, None])
+        support = np.minimum(support, np.where(backed, offsets, 0.0).max(axis=1))
+    support = np.maximum(corr, support)
+
+    def loss(x):
+        g = A @ x
+        excess = np.maximum(x - support, 0.0)
+        return 0.5 * x @ g + linear @ x + 6.0 * (excess @ excess), g + linear + 12.0 * excess
+
+    res = minimize(
+        loss,
+        gaussian_filter1d(corr, 4),
+        jac=True,
+        method="L-BFGS-B",
+        bounds=list(zip(corr, np.full(n, np.inf))),
+        options=dict(maxiter=3000),
+    )
+    if not res.success:
+        raise RuntimeError(res.message)
+    correction = np.maximum(res.x, 0.0)
+    fade = ramp((R - np.linalg.norm(s["PlateTop"][:, j:], axis=-1) - 112) / 32)
+    for key, index in [("PlateTop", 0), ("PlateMoho", 0), ("PlateBase", 1)]:
+        p = s[key][:, j:]
+        disp = correction[:, None] * shifts[index][1]
+        p += fade[..., None] * disp[:, None] * ramp(np.linspace(-3, 1, p.shape[1]))[None, :, None]
+
+
 # %% Blend the intact horizons before assigning any geological labels.
 def cap(height, target, w):
     """C1 minimum, exact contact until the start of the release band."""
@@ -219,6 +375,10 @@ def reconstruct(ll, d, f, relief, ocean, upper, lab, continental, trace):
         UpperMoho=xyz(u, terrain[:, j:] + h),
         UpperBase=xyz(u, terrain[:, j:] + lith),
     )
+    top_samples = archived_points("top_layer")
+    base_samples = archived_points("bot_layer_var")
+    fit_shallow_base(base, d, base_samples)
+    fit_termination(surfaces, j, top_samples, base_samples)
     return surfaces, j, h == room, lith == room
 
 
@@ -620,6 +780,111 @@ def turns_view():
     view.close()
 
 
+# %% Reopen both surface sets and compare identical archived points in 3D.
+def compare_refit():
+    view = pv.Plotter(shape=(1, 2), window_size=(2110, 890), off_screen=True, border=False)
+    report = {}
+    for col, (key, source, label) in enumerate(
+        [
+            ("PlateTop", "top_layer", "Deep slab tip"),
+            ("PlateBase", "bot_layer_var", "Northern slab base"),
+        ]
+    ):
+        pts = archived_points(source)
+        pts = pts[inside(pts)]
+        models = [pv.read(folder / f"{key}.vtp") for folder in (reference, out)]
+        closest = [mesh.find_closest_cell(pts, return_closest_point=True)[1] for mesh in models]
+        errors = np.array([np.linalg.norm(v - pts, axis=1) for v in closest])
+        i = errors[0].argmax()
+        target = pts[i]
+        ll = sampling.geographic(target[None])[0]
+        # A second, reverse distance exposes extensions beyond the observations.
+        reverse = []
+        tree = cKDTree(archived_points(source))
+        for folder in [reference, out]:
+            rim = pv.read(folder / f"{key}Rim.vtp").points
+            rim = rim[R - np.linalg.norm(rim, axis=1) > 150]
+            reverse.append(np.percentile(tree.query(rim)[0], [50, 95, 100]).tolist())
+        neighbourhood = np.linalg.norm(pts - target, axis=1) < 100
+        report[key] = dict(
+            target_lon_lat_depth=[*ll, R - np.linalg.norm(target)],
+            before_after_km=errors[:, i].tolist(),
+            samples=len(pts),
+            above_10_km=np.sum(errors > 10, axis=1).tolist(),
+            local_100km_max=np.max(errors[:, neighbourhood], axis=1).tolist(),
+            local_samples=int(neighbourhood.sum()),
+            increased_over_2_km=int((errors[1] > errors[0] + 2).sum()),
+            deep_rim_to_nearest_sample_p50_p95_max_km=reverse,
+        )
+        cloud = pv.PolyData(pts)
+        cloud["Before_km"], cloud["After_km"] = errors
+        cloud["Improvement_km"] = errors[0] - errors[1]
+        cloud.save(out / f"{key}Errors.vtp")
+        # Slice through the original maximum and closest point. Distance labels
+        # use the full 3D search, independent of this section orientation.
+        up = normal(target)
+        across = closest[0][i] - target
+        right = normal(across - up * np.dot(across, up))
+        if col == 0:
+            right = -right
+        n = np.cross(right, up)
+        view.subplot(0, col)
+        view.set_background("#f5f8fa")
+        view.add_text(label, position=(35, 803), font_size=19, color=ink)
+        view.add_text(
+            f"{ll[0]:.3f}° E    {abs(ll[1]):.3f}° {'N' if ll[1]>0 else 'S'}    /    Depth {R-np.linalg.norm(target):.1f} km",
+            position=(36, 748),
+            font_size=12,
+            color=ink,
+        )
+        view.add_text(
+            f"Distance to surface    {errors[0,i]:.2f} km  to  {errors[1,i]:.2f} km",
+            position=(36, 690),
+            font_size=13,
+            color=ink,
+        )
+        near = pts - target
+        samples = near[(abs(near @ n) < 4) & (np.linalg.norm(near, axis=1) < 100)]
+        project = lambda p, z: np.c_[p @ right, p @ up, np.full(len(p), z)]
+        view.add_points(
+            project(samples[(samples @ up) < 60], 0),
+            color="#95a4b1",
+            point_size=8,
+            render_points_as_spheres=True,
+        )
+        for z, (mesh, color, name) in enumerate(
+            zip(models, ["#c45d1f", "#007884"], ["Previous", "Refitted"])
+        ):
+            curve = mesh.slice(normal=n, origin=target)
+            curve.points = project(curve.points - target, z + 1)
+            curve = curve.clip(normal=(0, 1, 0), origin=(0, 60, 0), invert=True)
+            view.add_mesh(
+                curve, line_width=11 if z == 0 else 5, color=color, label=name, lighting=False
+            )
+        view.add_points(
+            np.array([[0.0, 0.0, 3.0]]),
+            color="#361447",
+            point_size=19,
+            render_points_as_spheres=True,
+            label="PhD sample",
+        )
+        for x, text, color in [
+            (300, "Previous", "#b24f13"),
+            (495, "Refitted", "#007884"),
+            (680, "PhD sample", "#361447"),
+        ]:
+            view.add_text(text, position=(x, 42), font_size=11, color=color)
+        view.add_mesh(pv.Line((-72, -29, 4), (-52, -29, 4)), line_width=5, color=ink)
+        view.add_text("20 km", position=(45, 84), font_size=11, color=ink)
+        view.camera_position = [(0, 28, 400), (0, 28, 0), (0, 1, 0)]
+        view.enable_parallel_projection()
+        view.camera.parallel_scale = 66
+        view.reset_camera_clipping_range()
+    view.screenshot(out / "comparison.png")
+    view.close()
+    (out / "comparison.json").write_text(json.dumps(report, indent=2))
+
+
 # %% Rebuild only the open surfaces. Use gallery(True) for linked live views.
 if __name__ == "__main__":
     import sys
@@ -633,3 +898,5 @@ if __name__ == "__main__":
         sections(inputs)
         slab_view()
         turns_view()
+        if (reference / "PlateTop.vtp").exists():
+            compare_refit()
