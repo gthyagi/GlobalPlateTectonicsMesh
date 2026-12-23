@@ -19,8 +19,8 @@ if __package__:
 else:
     import sumatra_sampling as sampling
 
-reference = Path("output/model1_horizons")
-out = Path("output/model1_horizons_refit")
+reference = Path("output/model1_horizons_refit")
+out = Path("output/model1_horizons_joint")
 R = 6371.0
 km = np.pi * R / 180 / np.sqrt(2)
 
@@ -91,6 +91,29 @@ def profiles():
         cols.append(j)
         rim.append(v[j[-1]] - start)
     span = gaussian_filter1d(np.maximum(rim, 90), 5)
+    # Recover shallow ends lost when filtering across a bend. Deep
+    # terminations use the paired 3D constraints in fit_termination.
+    height = np.array([top[j[-1], 2] for j in cols])
+    slack = np.maximum(0, np.array(rim) - span) * (1 - ramp((height - 145) / 35))
+    n = len(span)
+    curvature = diags([1.0, -2.0, 1.0], [0, 1, 2], shape=(n - 2, n))
+    matrix = diags(np.ones(n)) + 300 * (curvature.T @ curvature)
+
+    def loss(x):
+        g = matrix @ x
+        return 0.5 * x @ g, g
+
+    fit = minimize(
+        loss,
+        slack,
+        jac=True,
+        bounds=list(zip(slack, np.full(n, np.inf))),
+        method="L-BFGS-B",
+        options=dict(maxiter=2000),
+    )
+    if not fit.success:
+        raise RuntimeError(fit.message)
+    span += fit.x
     # One common trench column for all three incoming horizons.
     sea = np.arange(-3300.0, 0.0, 6.0)
     fraction = np.linspace(0, 1, 181)
@@ -174,6 +197,7 @@ def archived_points(name):
 
 
 def fit_shallow_base(base, d, pts):
+    """Fit radial depths on either shallow horizon, including the seaward taper."""
     # Fit measured radial residuals in the near-trench zone, with a smooth
     # continuation seaward of the outermost basal observations.
     region = slice(np.searchsorted(d[0], -258.0), base.shape[1])
@@ -316,11 +340,63 @@ def cap(height, target, w):
     return np.where(height >= target + w, target, height - w * t * t)
 
 
+def fit_interior(sheet, samples, j, d, start, *, top=False):
+    # Work in the native profile coordinates. Project residuals onto the
+    # local normal so steep sections are never fitted as vertical depths.
+    p = sheet[:, j:]
+    unit = normal(np.cross(np.gradient(p, axis=1), np.gradient(p, axis=0)))
+    if top:
+        # Keep shared shallow columns radial. At depth, fit along the actual
+        # normal to avoid bias on steep limbs.
+        radial = normal(p)
+        w = ramp((R - np.linalg.norm(p, axis=2) - 112) / 45)[..., None]
+        unit = normal(radial * (1 - w) + unit * w)
+    if not top:
+        # At shallow dips the archived offset columns can bunch together.
+        # Smooth their lateral positions before fitting measured depths.
+        loc = extend(p, (9, 7, 0))
+        blend = ramp((d[:, j : j + p.shape[1]] - 150) / 200) * (
+            1 - ramp((R - np.linalg.norm(p, axis=2) - 230) / 100)
+        )
+        blend *= 1 - ramp(np.linspace(-3, 1, p.shape[1]))[None, :]
+        p += (loc - p) * blend[..., None]
+        unit = normal(np.cross(np.gradient(p, axis=1), np.gradient(p, axis=0)))
+    original = p.copy()
+    tree = cKDTree(p.reshape(-1, 3))
+    distance, ids = tree.query(samples)
+    i, k = np.unravel_index(ids, p.shape[:2])
+    use = (distance < 18) & (k > 4) & (i > 0) & (i < len(p) - 1)
+    i, k = i[use], k[use]
+    off = samples[use] - p[i, k]
+    tang = np.stack([g[i, k] for g in np.gradient(p, axis=(0, 1))], axis=2)
+    delta = np.linalg.solve(
+        tang.transpose(0, 2, 1) @ tang, (tang.transpose(0, 2, 1) @ off[..., None])
+    )[:, :, 0]
+    ij = np.clip(np.array([i, k]) + delta.T, 0, np.array(p.shape[:2])[:, None] - 1)
+    basis = []
+    for a in [0, 1]:
+        for b in [0, 1]:
+            r, c = np.floor(ij).astype(int) + np.array([[a], [b]])
+            w = (1 - abs(ij[0] - r)) * (1 - abs(ij[1] - c))
+            basis.append(((r.clip(0, len(p) - 1), c.clip(0, p.shape[1] - 1)), w))
+    taper = ramp((d[:, j : j + p.shape[1]] - start) / 100.0)
+    for sigma in ([(4, 3), (3, 3), (2.5, 2.5)] if top else [(6, 5), (5, 4), (4, 4)]):
+        res = samples[use] - sum(w[:, None] * p[rc] for rc, w in basis)
+        signed = (res * unit[i, k]).sum(1)
+        val, count = np.zeros(p.shape[:2]), np.zeros(p.shape[:2])
+        for rc, w in basis:
+            np.add.at(val, rc, w * signed)
+            np.add.at(count, rc, w)
+        density = gaussian_filter(count, sigma)
+        shift = gaussian_filter(val, sigma) / np.maximum(density, 0.05)
+        p += unit * (shift * taper)[..., None]
+    return p - original
+
+
 def reconstruct(ll, d, f, relief, ocean, upper, lab, continental, trace):
     j = ocean.shape[1] - 1
     end = j + f.shape[1]
     x = d[:, j:end]
-    # Restore near-uniform spacing through the offshore sampling change.
     # Smooth in km, not in column indices, across the change in sampling.
     uniform = np.arange(-3300, 5106, 3.0)
     reg = np.array([np.interp(uniform, row, z) for row, z in zip(d, relief)])
@@ -353,9 +429,34 @@ def reconstruct(ll, d, f, relief, ocean, upper, lab, continental, trace):
     )
     moho = p + np.concatenate([-crust[:, :j, None] * radial[:, :j], mohovec], axis=1)
     base = p + np.concatenate([-thick[:, :j, None] * radial[:, :j], labvec], axis=1)
+    top_samples = archived_points("top_layer")
+    base_samples = archived_points("bot_layer_var")
+    # The northern trace overlies a buried interface. Keep GEBCO on the
+    # terrain, and allow the incoming top to run beneath it.
+    fitted = p.copy()
+    fit_shallow_base(fitted, d, top_samples)
+    burial = R - np.linalg.norm(fitted, axis=-1) - terrain[:, :end]
+    # Use excess burial at the margin to distinguish exposed and buried
+    # profiles. In the latter the terrain and incoming top are distinct.
+    positive = np.logaddexp(0.0, burial)
+    buried = ramp((gaussian_filter1d(burial[:, j], 5) - 1) / 4)[:, None]
+    contact = ramp((d[:, :end] + 210) / 180)
+    transition = ramp(d[:, :end] / 55.0)
+    adjusted = terrain[:, :end] + positive * (buried * contact + (1 - buried) * transition)
+    adjusted = top + (adjusted - top) * ramp((250 - d[:, :end]) / 60)
+    diff = (top - adjusted)[..., None] * radial
+    p += diff
+    moho += diff
+    surfaces = dict(PlateTop=p, PlateMoho=moho, PlateBase=base)
+    fit_shallow_base(base, d, base_samples)
+    fit_termination(surfaces, j, top_samples, base_samples)
+    movement = fit_interior(p, top_samples, j, d, 85, top=True)
+    moho[:, j:] += movement
+    fit_interior(base, base_samples, j, d, 120)
+    slab = R - np.linalg.norm(p[:, j:], axis=2)
     # The upper plate is bounded by the same slab top in the forearc.
     # Beyond a shallow termination continue the taper to the regional LAB.
-    space = slab - bed
+    space = np.maximum(slab - bed, 0.0)
     tail = d[:, end:] - d[:, end - 1, None]
     slope = (space[:, -1, None] - space[:, -6, None]) / (x[:, -1, None] - x[:, -6, None])
     continuation = (
@@ -367,18 +468,12 @@ def reconstruct(ll, d, f, relief, ocean, upper, lab, continental, trace):
     lith = cap(room, 90.0, 18.0)
     assert np.all((h >= 0) & (lith >= h - 1e-9))
     u = ll[:, j:]
-    surfaces = dict(
-        PlateTop=p,
-        PlateMoho=moho,
-        PlateBase=base,
+    surfaces.update(
+        IncomingTerrain=xyz(ll[:, : j + 1], terrain[:, : j + 1]),
         UpperTop=xyz(u, terrain[:, j:]),
         UpperMoho=xyz(u, terrain[:, j:] + h),
         UpperBase=xyz(u, terrain[:, j:] + lith),
     )
-    top_samples = archived_points("top_layer")
-    base_samples = archived_points("bot_layer_var")
-    fit_shallow_base(base, d, base_samples)
-    fit_termination(surfaces, j, top_samples, base_samples)
     return surfaces, j, h == room, lith == room
 
 
@@ -429,7 +524,13 @@ def panels(s, a, j, h, l):
     n = s["PlateTop"].shape[1]
     k = n - j
     for name, p in s.items():
-        if name.startswith("Plate"):
+        if name == "IncomingTerrain":
+            fields = dict(
+                TrenchOffset_km=d[:, : j + 1],
+                Burial_km=np.linalg.norm(p, axis=2)
+                - np.linalg.norm(s["PlateTop"][:, : j + 1], axis=2),
+            )
+        elif name.startswith("Plate"):
             fields = dict(
                 TrenchOffset_km=d[:, :n],
                 Continental=np.pad(a["continental"], ((0, 0), (0, k - 1)), mode="edge"),
@@ -538,14 +639,18 @@ def check(s, a, j, h, l):
         gap = np.linalg.norm((s[name][:, :k] - plate)[contact], axis=1)
         assert len(gap) and gap.max() < 1e-8
         report[name + "_contact_max_gap_km"] = float(gap.max())
-    np.testing.assert_array_equal(s["UpperTop"][:, 0], p[:, j])
+    terrain = s["IncomingTerrain"]
+    np.testing.assert_array_equal(s["UpperTop"][:, 0], terrain[:, j])
+    cover = np.linalg.norm(terrain, axis=2) - np.linalg.norm(p[:, : j + 1], axis=2)
+    assert cover.min() > -1e-8
+    report["max_burial_at_trace_km"] = float(cover[inside(terrain)[:, -1], -1].max())
     for first, last in [("PlateTop", "PlateMoho"), ("PlateMoho", "PlateBase")]:
         q = s[first]
         n = normal(np.cross(np.gradient(q, axis=1), np.gradient(q, axis=0)))
         signed = ((q - s[last]) * n).sum(-1)[inside(q)]
         report[first + "_to_" + last + "_min_normal_spacing_km"] = float(signed.min())
         assert signed.min() > 0
-    path = line(p[:, j], "SundaTrench")
+    path = line(terrain[:, j], "SundaTrench")
     for name in ("PlateTop", "PlateMoho", "PlateBase"):
         line(s[name][:, -1], name + "Rim")
     path.points = normal(path.points) * R
@@ -556,7 +661,7 @@ def check(s, a, j, h, l):
     ).tolist()
     # Measure the Earth surface through the trench as a separate join.
     g = surface(
-        np.concatenate([p[:, j - 2 : j], s["UpperTop"][:, :3]], axis=1),
+        np.concatenate([terrain[:, j - 2 : j], s["UpperTop"][:, :3]], axis=1),
         dict(TrenchOffset_km=a["d"][:, j - 2 : j + 3]),
     )
     report["terrain_at_trench"] = angles(g)["TrenchOffset_km"]
@@ -564,8 +669,12 @@ def check(s, a, j, h, l):
 
 
 def build(a):
+    result = reconstruct(**a)
+    return save_surfaces(a, *result)
+
+
+def save_surfaces(a, s, j, h, l):
     out.mkdir(parents=True, exist_ok=True)
-    s, j, h, l = reconstruct(**a)
     report = dict(
         joins=check(s, a, j, h, l), surfaces={}, distances={}, units="km", angle_units="degrees"
     )
@@ -579,6 +688,8 @@ def build(a):
             report["distances"][name] = fit(
                 obj, "top_layer" if name == "PlateTop" else "bot_layer_var"
             )
+        if result["all_edges"]["over_15"]:
+            raise ValueError(f"{name} contains an edge turn above 15 degrees")
         obj.set_active_scalars("Depth_km")
         obj.save(out / f"{name}.vtp")
     (out / "validation.json").write_text(json.dumps(report, indent=2))
@@ -629,16 +740,15 @@ def gallery(interactive=False):
         view.close()
 
 
-def sections(a):
+def sections(a, s, j):
     # Draw the profile coordinates themselves. No curve fitting in the plots.
-    s, j, _, _ = reconstruct(**a)
     plots = pv.Plotter(shape=(3, 2), window_size=(2260, 1740), off_screen=True, border=False)
     trench = a["ll"][:, j]
-    for row, lat in enumerate([7.0, 0.0, -9.8]):
+    for row, lat in enumerate([20.5, 0.0, -9.8]):
         i = np.argmin(abs(trench[:, 1] - lat))
-        anchor = s["PlateTop"][i, j]
+        anchor = s["UpperTop"][i, 0]
         vert = normal(anchor)
-        transverse = normal(np.cross(vert, s["PlateTop"][i, j + 1] - anchor))
+        transverse = normal(np.cross(vert, s["UpperTop"][i, 1] - anchor))
         right = np.cross(transverse, vert)
         for col in range(2):
             plots.subplot(row, col)
@@ -649,6 +759,9 @@ def sections(a):
             plots.add_text(caption, position=(24, 535), color=ink, font_size=13)
             for idx in [5, 4, 3, 2, 1, 0]:
                 points = s[names[idx]][i]
+                if idx == 3:
+                    points = np.vstack([s["IncomingTerrain"][i, :-1], points])
+                points = points[inside(points)]
                 # Orthographic projection onto the local vertical section.
                 points = points - anchor
                 q = np.c_[points @ right, points @ vert, np.full(len(points), (6 - idx) * 0.01)]
@@ -660,7 +773,7 @@ def sections(a):
                         "Plate top",
                         "Moho",
                         "Plate base",
-                        "Upper top",
+                        "Terrain",
                         "Upper Moho",
                         "Upper base",
                     ][idx],
@@ -782,20 +895,28 @@ def turns_view():
 
 # %% Reopen both surface sets and compare identical archived points in 3D.
 def compare_refit():
-    view = pv.Plotter(shape=(1, 2), window_size=(2110, 890), off_screen=True, border=False)
+    view = pv.Plotter(shape=(1, 3), window_size=(3000, 890), off_screen=True, border=False)
     report = {}
     for col, (key, source, label) in enumerate(
         [
-            ("PlateTop", "top_layer", "Deep slab tip"),
-            ("PlateBase", "bot_layer_var", "Northern slab base"),
+            ("PlateTop", "top_layer", "Shallow northern slab top"),
+            ("PlateTop", "top_layer", "Deep slab top"),
+            ("PlateBase", "bot_layer_var", "Slab base"),
         ]
     ):
-        pts = archived_points(source)
-        pts = pts[inside(pts)]
-        models = [pv.read(folder / f"{key}.vtp") for folder in (reference, out)]
-        closest = [mesh.find_closest_cell(pts, return_closest_point=True)[1] for mesh in models]
-        errors = np.array([np.linalg.norm(v - pts, axis=1) for v in closest])
-        i = errors[0].argmax()
+        if col != 1:
+            pts = archived_points(source)
+            pts = pts[inside(pts)]
+            models = [pv.read(folder / f"{key}.vtp") for folder in (reference, out)]
+            closest = [mesh.find_closest_cell(pts, return_closest_point=True)[1] for mesh in models]
+            errors = np.array([np.linalg.norm(v - pts, axis=1) for v in closest])
+            cloud = pv.PolyData(pts)
+            cloud["Before_km"], cloud["After_km"] = errors
+            cloud["Improvement_km"] = errors[0] - errors[1]
+            cloud.save(out / f"{key}Errors.vtp")
+        deep = R - np.linalg.norm(pts, axis=1) > 150
+        select = [~deep, deep, np.ones(len(pts), bool)][col]
+        i = np.argmax(errors[0] * select)
         target = pts[i]
         ll = sampling.geographic(target[None])[0]
         # A second, reverse distance exposes extensions beyond the observations.
@@ -806,20 +927,17 @@ def compare_refit():
             rim = rim[R - np.linalg.norm(rim, axis=1) > 150]
             reverse.append(np.percentile(tree.query(rim)[0], [50, 95, 100]).tolist())
         neighbourhood = np.linalg.norm(pts - target, axis=1) < 100
-        report[key] = dict(
+        report[label] = dict(
             target_lon_lat_depth=[*ll, R - np.linalg.norm(target)],
             before_after_km=errors[:, i].tolist(),
-            samples=len(pts),
-            above_10_km=np.sum(errors > 10, axis=1).tolist(),
+            samples=int(select.sum()),
+            global_max_km=errors[:, select].max(axis=1).tolist(),
+            above_10_km=np.sum(errors[:, select] > 10, axis=1).tolist(),
             local_100km_max=np.max(errors[:, neighbourhood], axis=1).tolist(),
             local_samples=int(neighbourhood.sum()),
-            increased_over_2_km=int((errors[1] > errors[0] + 2).sum()),
+            increased_over_2_km=int((errors[1, select] > errors[0, select] + 2).sum()),
             deep_rim_to_nearest_sample_p50_p95_max_km=reverse,
         )
-        cloud = pv.PolyData(pts)
-        cloud["Before_km"], cloud["After_km"] = errors
-        cloud["Improvement_km"] = errors[0] - errors[1]
-        cloud.save(out / f"{key}Errors.vtp")
         # Slice through the original maximum and closest point. Distance labels
         # use the full 3D search, independent of this section orientation.
         up = normal(target)
@@ -843,11 +961,13 @@ def compare_refit():
             font_size=13,
             color=ink,
         )
+        # Equal horizontal and vertical scales within each section.
+        zoom = [2.0, 4.0, 3.0][col]
         near = pts - target
-        samples = near[(abs(near @ n) < 4) & (np.linalg.norm(near, axis=1) < 100)]
-        project = lambda p, z: np.c_[p @ right, p @ up, np.full(len(p), z)]
+        samples = near[(abs(near @ n) < 2.5) & (np.linalg.norm(near, axis=1) < 100)]
+        project = lambda p, z: np.c_[zoom * (p @ right), zoom * (p @ up), np.full(len(p), z)]
         view.add_points(
-            project(samples[(samples @ up) < 60], 0),
+            project(samples[(samples @ up) * zoom < 60], 0),
             color="#95a4b1",
             point_size=8,
             render_points_as_spheres=True,
@@ -858,6 +978,7 @@ def compare_refit():
             curve = mesh.slice(normal=n, origin=target)
             curve.points = project(curve.points - target, z + 1)
             curve = curve.clip(normal=(0, 1, 0), origin=(0, 60, 0), invert=True)
+            curve = curve.clip(normal=(0, 1, 0), origin=(0, -15, 0), invert=False)
             view.add_mesh(
                 curve, line_width=11 if z == 0 else 5, color=color, label=name, lighting=False
             )
@@ -874,8 +995,8 @@ def compare_refit():
             (680, "PhD sample", "#361447"),
         ]:
             view.add_text(text, position=(x, 42), font_size=11, color=color)
-        view.add_mesh(pv.Line((-72, -29, 4), (-52, -29, 4)), line_width=5, color=ink)
-        view.add_text("20 km", position=(45, 84), font_size=11, color=ink)
+        view.add_mesh(pv.Line((-68, -29, 4), (-68 + 5 * zoom, -29, 4)), line_width=5, color=ink)
+        view.add_text("5 km", position=(45, 84), font_size=11, color=ink)
         view.camera_position = [(0, 28, 400), (0, 28, 0), (0, 1, 0)]
         view.enable_parallel_projection()
         view.camera.parallel_scale = 66
@@ -893,9 +1014,11 @@ if __name__ == "__main__":
         gallery(True)
     else:
         inputs = observations()
-        build(inputs)
+        sheets, j, h, l = reconstruct(**inputs)
+        save_surfaces(inputs, sheets, j, h, l)
+        sections(inputs, sheets, j)
+        del sheets, inputs
         gallery()
-        sections(inputs)
         slab_view()
         turns_view()
         if (reference / "PlateTop.vtp").exists():

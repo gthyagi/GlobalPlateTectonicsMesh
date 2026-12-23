@@ -64,3 +64,18 @@ def test_shallow_base_fit_tapers_on_both_sides():
     np.testing.assert_allclose(updated[abs(d) >= 258], original[abs(d) >= 258], atol=1e-9)
     z = h.R - np.linalg.norm(updated, axis=-1)
     np.testing.assert_allclose(z[:, 49:52], 115.0, atol=0.01)
+
+
+def test_interior_fit_retains_join_and_recovers_deep_offset():
+    d = np.broadcast_to(np.linspace(0.0, 380.0, 81), (45, 81))
+    ll = np.stack(
+        [100 + d / 111, np.broadcast_to(np.linspace(-1.0, 1.0, 45)[:, None], d.shape)], axis=-1
+    )
+    p = h.xyz(ll, d)
+    before = p.copy()
+    n = h.normal(np.cross(np.gradient(p, axis=1), np.gradient(p, axis=0)))
+    cloud = (p - 3 * n).reshape(-1, 3)
+    shift = h.fit_interior(p, cloud, 0, d, 85, top=True)
+    np.testing.assert_array_equal(p[d <= 85], before[d <= 85])
+    np.testing.assert_allclose(p[22, 55], before[22, 55] - 3 * n[22, 55], atol=0.01)
+    np.testing.assert_allclose(shift, p - before)
